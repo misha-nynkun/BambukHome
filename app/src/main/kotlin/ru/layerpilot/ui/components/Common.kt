@@ -82,19 +82,22 @@ fun SectionTitle(text: String, modifier: Modifier = Modifier, action: (@Composab
 
 @Composable
 fun StatusChip(phase: PrintPhase, label: String? = null, demo: Boolean = false) {
+    val dark = isSystemInDarkTheme()
+    // Семантические цвета статуса: зелёный — готов, жёлтый — печать, красный — пауза/ошибка.
+    val green = if (dark) Color(0xFF7BD88F) else Color(0xFF1B7F3A)
+    val greenContainer = if (dark) Color(0xFF173A24) else Color(0xFFD5F2DC)
+    val amber = if (dark) Color(0xFFFFD166) else Color(0xFF8A5A00)
+    val amberContainer = if (dark) Color(0xFF3F3200) else Color(0xFFFFF1C6)
     val (text, color, container) = when (phase) {
         PrintPhase.PRINTING -> Triple(label ?: if (demo) "ДЕМО · ПЕЧАТЬ" else "ПЕЧАТЬ",
-            MaterialTheme.colorScheme.primary, MaterialTheme.colorScheme.primaryContainer)
+            amber, amberContainer)
+        PrintPhase.PREPARE -> Triple(label ?: "ПОДГОТОВКА", amber, amberContainer)
         PrintPhase.PAUSED -> Triple(label ?: "ПАУЗА",
-            MaterialTheme.colorScheme.tertiary, MaterialTheme.colorScheme.tertiaryContainer)
-        PrintPhase.PREPARE -> Triple(label ?: "ПОДГОТОВКА",
-            MaterialTheme.colorScheme.tertiary, MaterialTheme.colorScheme.tertiaryContainer)
-        PrintPhase.FINISHED -> Triple(label ?: "ГОТОВО",
-            MaterialTheme.colorScheme.primary, MaterialTheme.colorScheme.primaryContainer)
+            MaterialTheme.colorScheme.error, MaterialTheme.colorScheme.errorContainer)
+        PrintPhase.FINISHED -> Triple(label ?: "ГОТОВО", green, greenContainer)
+        PrintPhase.IDLE -> Triple(label ?: "ГОТОВ", green, greenContainer)
         PrintPhase.FAILED -> Triple(label ?: "ОШИБКА",
             MaterialTheme.colorScheme.error, MaterialTheme.colorScheme.errorContainer)
-        PrintPhase.IDLE -> Triple(label ?: "СВОБОДЕН",
-            MaterialTheme.colorScheme.onSurfaceVariant, MaterialTheme.colorScheme.surfaceContainerHigh)
         PrintPhase.OFFLINE -> Triple(label ?: "НЕТ СВЯЗИ",
             MaterialTheme.colorScheme.error, MaterialTheme.colorScheme.errorContainer)
     }
@@ -102,17 +105,17 @@ fun StatusChip(phase: PrintPhase, label: String? = null, demo: Boolean = false) 
         modifier = Modifier
             .clip(CircleShape)
             .background(container)
-            .padding(horizontal = 12.dp, vertical = 7.dp),
+            .padding(horizontal = 10.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(7.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        Box(Modifier.size(7.dp).clip(CircleShape).background(color))
+        Box(Modifier.size(6.dp).clip(CircleShape).background(color))
         Text(
             text.uppercase(),
             color = color,
-            fontSize = 11.sp, lineHeight = 15.sp,
+            fontSize = 10.sp, lineHeight = 14.sp,
             fontWeight = FontWeight.Bold,
-            letterSpacing = 1.sp,
+            letterSpacing = 0.9.sp,
         )
     }
 }

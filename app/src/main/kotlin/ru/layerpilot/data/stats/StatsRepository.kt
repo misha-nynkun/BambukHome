@@ -11,6 +11,8 @@ import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
@@ -45,6 +47,9 @@ data class PrintEvent(
 /**
  * Локальная статистика: сколько печатали и сколько раз завершили.
  * Принтер не отдаёт общий счётчик часов по MQTT, поэтому считаем сами.
+ *
+ * Запись идёт через conflated-канал: на диск всегда попадает последнее
+ * состояние, параллельные изменения не перезаписывают друг друга.
  */
 class StatsRepository(private val context: Context) {
 
@@ -53,53 +58,63 @@ class StatsRepository(private val context: Context) {
     val stats: StateFlow<PrintStats> = _stats
     private val _events = MutableStateFlow<List<PrintEvent>>(emptyList())
     val events: StateFlow<List<PrintEvent>> = _events
+    private val dirty = Channel<Unit>(Channel.CONFLATED)
 
     init {
         scope.launch {
-            runCatching { context.statsStore.data.first() }.getOrNull()?.let { p ->
+            val prefs = runCatching { context.statsStore.data.first() }.getOrNull()
+            if (prefs != null) {
                 _stats.value = PrintStats(
-                    totalMinutes = p[Keys.MINUTES] ?: 0,
-                    printsFinished = p[Keys.FINISHED] ?: 0,
-                    lastJob = p[Keys.LAST_JOB] ?: "",
-                    lastAt = p[Keys.LAST_AT] ?: 0,
+                    totalMinutes = prefs[Keys.MINUTES] ?: 0,
+                    printsFinished = prefs[Keys.FINISHED] ?: 0,
+                    lastJob = prefs[Keys.LAST_JOB] ?: "",
+                    lastAt = prefs[Keys.LAST_AT] ?: 0,
                 )
+                _events.value = parseEvents(prefs[Keys.EVENTS].orEmpty())
             }
-            runCatching { context.statsStore.data.first() }.getOrNull()?.get(Keys.EVENTS)?.let { raw ->
-                _events.value = parseEvents(raw)
+        }
+        scope.launch {
+            while (true) {
+                dirty.receive()
+                persistNow()
             }
         }
     }
 
     fun addEvent(event: PrintEvent) {
-        _events.value = (_events.value + event).takeLast(200)
-        persistEvents()
+        _events.value = (_events.value + event).takeLast(MAX_EVENTS)
+        markDirty()
     }
 
     fun clearEvents() {
         _events.value = emptyList()
-        persistEvents()
+        markDirty()
     }
 
     private fun parseEvents(raw: String): List<PrintEvent> = runCatching {
+        if (raw.isBlank()) return@runCatching emptyList()
         val arr = JSONArray(raw)
         buildList {
-            for (i in 0 until arr.length()) {
+            for (i in 0 until minOf(arr.length(), MAX_EVENTS)) {
                 val o = arr.optJSONObject(i) ?: continue
                 add(
                     PrintEvent(
-                        id = o.optLong("id"), name = o.optString("name"),
-                        printer = o.optString("printer"), startedAt = o.optLong("started"),
-                        finishedAt = o.optLong("finished"), minutes = o.optInt("minutes"),
-                        success = o.optBoolean("success"), energyKwh = o.optDouble("energy", 0.0).toFloat(),
-                        cost = o.optDouble("cost", 0.0).toFloat(),
-                        filamentGrams = o.optDouble("grams", 0.0).toFloat(),
+                        id = o.optLong("id"), name = o.optString("name").take(120),
+                        printer = o.optString("printer").take(120),
+                        startedAt = o.optLong("started"), finishedAt = o.optLong("finished"),
+                        minutes = o.optInt("minutes").coerceAtLeast(0),
+                        success = o.optBoolean("success"),
+                        energyKwh = o.optDouble("energy", 0.0).toFloat().coerceAtLeast(0f),
+                        cost = o.optDouble("cost", 0.0).toFloat().coerceAtLeast(0f),
+                        filamentGrams = o.optDouble("grams", 0.0).toFloat().coerceAtLeast(0f),
                     ),
                 )
             }
         }
     }.getOrDefault(emptyList())
 
-    private fun persistEvents() {
+    private suspend fun persistNow() {
+        val stats = _stats.value
         val arr = JSONArray()
         _events.value.forEach {
             arr.put(
@@ -110,14 +125,20 @@ class StatsRepository(private val context: Context) {
                     .put("grams", it.filamentGrams.toDouble()),
             )
         }
-        scope.launch {
-            runCatching { context.statsStore.edit { it[Keys.EVENTS] = arr.toString() } }
+        runCatching {
+            context.statsStore.edit { p ->
+                p[Keys.MINUTES] = stats.totalMinutes.coerceAtLeast(0)
+                p[Keys.FINISHED] = stats.printsFinished.coerceAtLeast(0)
+                p[Keys.LAST_JOB] = stats.lastJob
+                p[Keys.LAST_AT] = stats.lastAt
+                p[Keys.EVENTS] = arr.toString()
+            }
         }
     }
 
     fun addMinute() {
         _stats.value = _stats.value.copy(totalMinutes = _stats.value.totalMinutes + 1)
-        persist()
+        markDirty()
     }
 
     fun finish(jobName: String) {
@@ -126,7 +147,7 @@ class StatsRepository(private val context: Context) {
             lastJob = jobName,
             lastAt = System.currentTimeMillis(),
         )
-        persist()
+        markDirty()
     }
 
     /** Ручная правка: часы и число завершённых печатей. */
@@ -135,26 +156,21 @@ class StatsRepository(private val context: Context) {
             totalMinutes = totalMinutes.coerceAtLeast(0),
             printsFinished = printsFinished.coerceAtLeast(0),
         )
-        persist()
+        markDirty()
     }
 
     fun reset() {
         _stats.value = PrintStats()
-        persist()
+        _events.value = emptyList()
+        markDirty()
     }
 
-    private fun persist() {
-        val snapshot = _stats.value
-        scope.launch {
-            runCatching {
-                context.statsStore.edit { p ->
-                    p[Keys.MINUTES] = snapshot.totalMinutes
-                    p[Keys.FINISHED] = snapshot.printsFinished
-                    p[Keys.LAST_JOB] = snapshot.lastJob
-                    p[Keys.LAST_AT] = snapshot.lastAt
-                }
-            }
-        }
+    fun close() {
+        scope.cancel()
+    }
+
+    private fun markDirty() {
+        dirty.trySend(Unit)
     }
 
     private object Keys {
@@ -163,5 +179,9 @@ class StatsRepository(private val context: Context) {
         val LAST_JOB = stringPreferencesKey("last_job")
         val LAST_AT = longPreferencesKey("last_at")
         val EVENTS = stringPreferencesKey("events")
+    }
+
+    private companion object {
+        const val MAX_EVENTS = 200
     }
 }

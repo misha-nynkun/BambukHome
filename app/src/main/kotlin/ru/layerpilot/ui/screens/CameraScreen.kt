@@ -72,6 +72,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.collect
@@ -152,22 +153,32 @@ fun CameraScreen(vm: AppViewModel, onBack: () -> Unit) {
     LaunchedEffect(settings.host, settings.accessCode, settings.demoMode, settings.spaghettiDetection) {
         if (!available) return@LaunchedEffect
         error = null
-        vm.cameraFrames()
-            .catch { error = it.message ?: "поток недоступен" }
-            .collect { frame ->
-                jpeg = frame
-                busy = false
-                if (settings.spaghettiDetection &&
-                    phaseNow in listOf(PrintPhase.PRINTING, PrintPhase.PAUSED)
-                ) {
-                    val alert = withContext(Dispatchers.Default) { analyzer.push(frame) }
-                    if (alert) spaghetti = true
+        // Поток камеры живёт только пока экран на переднем плане:
+        // при уходе в фон сокет закрывается, при возврате открывается снова.
+        lifecycleOwner.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            vm.cameraFrames()
+                .catch { error = it.message ?: "поток недоступен" }
+                .collect { frame ->
+                    jpeg = frame
+                    busy = false
+                    if (settings.spaghettiDetection &&
+                        phaseNow in listOf(PrintPhase.PRINTING, PrintPhase.PAUSED)
+                    ) {
+                        val alert = withContext(Dispatchers.Default) { analyzer.push(frame) }
+                        if (alert) spaghetti = true
+                    }
                 }
-            }
+        }
     }
 
-    val bitmap = remember(jpeg) {
-        jpeg?.let { BitmapFactory.decodeByteArray(it, 0, it.size)?.asImageBitmap() }
+    // JPEG декодируем в фоне: раньше BitmapFactory работал прямо в композиции
+    // на каждом кадре, из-за чего поток камеры подёргивался.
+    var bitmap by remember { mutableStateOf<androidx.compose.ui.graphics.ImageBitmap?>(null) }
+    LaunchedEffect(jpeg) {
+        val frame = jpeg
+        bitmap = if (frame == null) null else withContext(Dispatchers.Default) {
+            decodeCameraFrame(frame)?.asImageBitmap()
+        }
     }
 
     Box(Modifier.fillMaxSize().background(if (fullscreen) Color.Black else MaterialTheme.colorScheme.background)) {
@@ -226,6 +237,7 @@ fun CameraScreen(vm: AppViewModel, onBack: () -> Unit) {
                 }
             }
 
+            val frameBitmap = bitmap
             Box(
                 Modifier
                     .then(if (fullscreen) Modifier.fillMaxSize() else Modifier.fillMaxWidth().aspectRatio(16f / 9f))
@@ -247,8 +259,8 @@ fun CameraScreen(vm: AppViewModel, onBack: () -> Unit) {
                     },
                 contentAlignment = Alignment.Center,
             ) {
-                if (bitmap != null) {
-                    Image(bitmap, contentDescription = "Камера принтера",
+                if (frameBitmap != null) {
+                    Image(frameBitmap, contentDescription = "Камера принтера",
                         modifier = Modifier.fillMaxSize().graphicsLayer {
                             scaleX = zoom
                             scaleY = zoom
@@ -491,6 +503,19 @@ private fun CameraAction(
     }
 }
 
+/** Не даём повреждённому/подменённому JPEG выделить гигантский Bitmap. */
+private fun decodeCameraFrame(frame: ByteArray): Bitmap? {
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeByteArray(frame, 0, frame.size, bounds)
+    if (bounds.outWidth !in 1..4096 || bounds.outHeight !in 1..4096) return null
+    val sample = when {
+        bounds.outWidth > 1920 || bounds.outHeight > 1080 -> 2
+        else -> 1
+    }
+    val options = BitmapFactory.Options().apply { inSampleSize = sample }
+    return BitmapFactory.decodeByteArray(frame, 0, frame.size, options)
+}
+
 /** Простой локальный детектор: резкая устойчивая смена кадра в зоне стола. */
 private class FrameAnalyzer {
     private var last: ByteArray? = null
@@ -501,6 +526,9 @@ private class FrameAnalyzer {
         val now = System.currentTimeMillis()
         if (now - lastAt < 2_500) return false
         lastAt = now
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size, bounds)
+        if (bounds.outWidth !in 1..8192 || bounds.outHeight !in 1..8192) return false
         val options = BitmapFactory.Options().apply { inSampleSize = 16 }
         val bitmap = BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size, options) ?: return false
         val w = bitmap.width

@@ -1,7 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">BambukHome</string>
-    <string name="app_tagline">Локальное управление принтером</string>
     <string name="shortcut_farm">Ферма</string>
     <string name="shortcut_farm_long">Ферма принтеров</string>
     <string name="shortcut_camera">Камера</string>

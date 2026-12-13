@@ -2,6 +2,7 @@
 
 package ru.layerpilot.ui.components
 
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
@@ -17,9 +18,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -34,6 +33,7 @@ import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.roundToInt
 import kotlin.math.sin
 
 // ---------------------------------------------------------------------------------------------
@@ -160,18 +160,26 @@ fun ExpressiveLinearProgress(
     showStop: Boolean = true,
 ) {
     val target = progress.coerceIn(0f, 1f)
-    val shown by animateFloatAsState(target, tween(600, easing = LinearEasing), label = "linear")
-    val wavePhase by rememberInfiniteTransition(label = "linear-wave").animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(tween(1000, easing = LinearEasing)),
-        label = "linear-phase",
-    )
-    val targetAmplitude = if (shown <= 0.1f || shown >= 0.95f) 0f else amplitude.coerceIn(0f, 1.8f)
-    val amp by animateFloatAsState(targetAmplitude, tween(500), label = "linear-amp")
-    val phase = if (animated) wavePhase else 0f
+    // Читаем анимации внутри draw-фазы, а не в композиции: волна не должна
+    // пересобирать компонент 60/120 раз в секунду.
+    val shownState = animateFloatAsState(target, tween(600, easing = LinearEasing), label = "linear")
+    val wavePhaseState = if (animated) {
+        rememberInfiniteTransition(label = "linear-wave").animateFloat(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(tween(1000, easing = LinearEasing)),
+            label = "linear-phase",
+        )
+    } else {
+        null
+    }
+    val targetAmplitude = if (target <= 0.1f || target >= 0.95f) 0f else amplitude.coerceIn(0f, 1.8f)
+    val ampState = animateFloatAsState(targetAmplitude, tween(500), label = "linear-amp")
 
     Canvas(modifier.fillMaxWidth().height(height)) {
+        val shown = shownState.value
+        val amp = ampState.value
+        val phase = wavePhaseState?.value ?: 0f
         val w = size.width
         val h = size.height
         val cy = h / 2f
@@ -279,89 +287,85 @@ fun ExpressiveCircularProgress(
     amplitudeScale: Float = 1f,
     startAngle: Float = -90f,
     wavy: Boolean = true,
+    waveSpeedDeg: Float = 70f,
+    thicknessScale: Float = 1f,
 ) {
     val target = progress.coerceIn(0f, 1f)
-    val shown by animateFloatAsState(target, tween(700, easing = LinearEasing), label = "circle")
-    val phase by rememberInfiniteTransition(label = "circle-wave").animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(tween(1000, easing = LinearEasing)),
-        label = "circle-phase",
+    val shownState = animateFloatAsState(
+        target,
+        tween(650, easing = FastOutSlowInEasing),
+        label = "circle",
     )
-    val targetAmplitude = if (!wavy || shown <= 0.08f || shown >= 0.97f) 0f
-    else amplitudeScale.coerceIn(0f, 1.8f)
-    val amp by animateFloatAsState(targetAmplitude, tween(500), label = "circle-amp")
-    val wavePhase = if (animated) phase else 0f
+    // Скорость волны задаётся в градусах в секунду, как в MD3 Loader.
+    // 0.6 — спокойный темп: волна заметно плывёт, но не «строчит».
+    val phaseState = if (animated && wavy) {
+        val periodMs = (600_000f / waveSpeedDeg.coerceAtLeast(1f))
+            .roundToInt().coerceAtLeast(400)
+        rememberInfiniteTransition(label = "circle-wave").animateFloat(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(tween(periodMs, easing = LinearEasing)),
+            label = "circle-phase",
+        )
+    } else {
+        null
+    }
 
     Canvas(modifier.size(size)) {
         val d = this.size.minDimension
-        val stroke = strokeWidth.toPx().coerceAtMost(d * 0.18f)
-        val radius = d / 2f - stroke / 2f - 0.5f
+        if (d <= 0f) return@Canvas
+        val shown = shownState.value
+        val stroke = (strokeWidth.toPx() * thicknessScale.coerceIn(0.5f, 1.6f))
+            .coerceAtMost(d * 0.14f)
+        val radius = (d / 2f - stroke / 2f - 1f).coerceAtLeast(1f)
         val center = Offset(d / 2f, d / 2f)
-        val wavelength = (15.dp.toPx() * (d / 48.dp.toPx()).coerceIn(1f, 1.7f))
-            .coerceAtLeast(8.dp.toPx())
-        val gapDeg = (4.dp.toPx() / (2f * PI.toFloat() * radius)) * 360f
         val sweep = shown * 360f
-        val amplitudePx = 1.6.dp.toPx() * amp
+        val gapDeg = if (sweep > 0.5f && sweep < 359.5f) {
+            (4.dp.toPx() / (2f * PI.toFloat() * radius)) * 360f
+        } else {
+            0f
+        }
 
-        // Трек.
-        if (shown < 0.995f) {
+        // Полупрозрачная дорожка оставшейся части.
+        if (sweep < 359.5f) {
             val trackSweep = 360f - sweep - gapDeg * 2f
             if (trackSweep > 1f) {
                 drawArc(
-                    color = trackColor,
+                    color = trackColor.copy(alpha = 0.55f),
                     startAngle = startAngle + sweep + gapDeg,
                     sweepAngle = trackSweep,
                     useCenter = false,
                     topLeft = Offset(center.x - radius, center.y - radius),
                     size = Size(radius * 2f, radius * 2f),
-                    style = Stroke(width = stroke * 0.85f, cap = StrokeCap.Round),
+                    style = Stroke(width = stroke * 0.9f, cap = StrokeCap.Round),
                 )
             }
         }
 
-        if (sweep < 0.5f) {
-            // Точка старта.
-            if (shown > 0f) {
-                val a = Math.toRadians(startAngle.toDouble())
-                drawCircle(
-                    color = color,
-                    radius = stroke / 2f,
-                    center = Offset(
-                        center.x + radius * cos(a).toFloat(),
-                        center.y + radius * sin(a).toFloat(),
-                    ),
-                )
-            }
-            return@Canvas
-        }
+        if (sweep < 0.5f) return@Canvas
 
-        // Волна по дуге. Длину волны подгоняем так, чтобы на дуге укладывалось целое число
-        // периодов, а у концов плавно гасим амплитуду — так дуга «вырастает» из кольца
-        // и возвращается в него, как в Material 3 Expressive.
-        val arcLength = (sweep / 360f) * 2f * PI.toFloat() * radius
-        val waves = if (sweep < 34f) 1 else max(1, Math.round(arcLength / wavelength))
-        val phaseRad = wavePhase * 2f * PI.toFloat()
-        val steps = max(180, (sweep * 2f).toInt())
+        // Крупная и спокойная волна: на этом размере 4–10 периодов,
+        // а не мелкая «пила» из 18 зубцов.
+        val waves = (2f * PI.toFloat() * radius / 20.dp.toPx())
+            .roundToInt().coerceIn(4, 10)
+        // Ближе к 100% волна плавно выравнивается в ровное кольцо.
+        val flat = ((1f - target) / 0.06f).coerceIn(0f, 1f)
+        val amplitude = 1.6.dp.toPx() * amplitudeScale.coerceIn(0f, 2f) * flat
+        val phaseRad = (phaseState?.value ?: 0f) * 2f * PI.toFloat()
+        val steps = max(120, (sweep * 2f).toInt())
         val path = Path()
         for (i in 0..steps) {
             val t = i.toFloat() / steps
             val angleDeg = startAngle + sweep * t
             val angleRad = Math.toRadians(angleDeg.toDouble()).toFloat()
-            // У самых концов дуги гасим волну, чтобы круглая шапка легла ровно на кольцо.
-            val edge = 0.20f
-            val envRaw = when {
-                t < edge -> t / edge
-                t > 1f - edge -> (1f - t) / edge
-                else -> 1f
-            }.coerceIn(0f, 1f)
-            val env = envRaw * envRaw * (3f - 2f * envRaw)
-            val mod = if (amplitudePx > 0.01f) {
-                sin(t * waves * 2f * PI.toFloat() - phaseRad) * amplitudePx * env
+            // Волна не «стоит»: фаза сдвигает весь узор по кругу,
+            // поэтому гребни плавно плывут вдоль кольца.
+            val wave = if (wavy && amplitude > 0.05f) {
+                sin(waves * (angleRad - phaseRad)) * amplitude
             } else {
                 0f
             }
-            val r = radius + mod
+            val r = radius + wave
             val px = center.x + r * cos(angleRad)
             val py = center.y + r * sin(angleRad)
             if (i == 0) path.moveTo(px, py) else path.lineTo(px, py)

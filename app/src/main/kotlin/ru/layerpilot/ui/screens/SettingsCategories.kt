@@ -4,9 +4,12 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
@@ -24,7 +27,6 @@ import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -38,6 +40,7 @@ import ru.layerpilot.data.settings.AppSettings
 import ru.layerpilot.ui.components.ScreenHeader
 import ru.layerpilot.ui.components.TonalCard
 import ru.layerpilot.ui.components.pressClickable
+import ru.layerpilot.ui.locale.Text
 
 enum class SettingsCategory(
     val title: String,
@@ -63,7 +66,10 @@ fun SettingsHome(
     val categories = SettingsCategory.entries
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
         ScreenHeader("Настройки", "всё по папкам · локально", onBack = onBack)
-        Column(Modifier.padding(horizontal = 18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Column(
+            Modifier.padding(horizontal = 18.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
             TonalCard(Modifier.fillMaxWidth().pressClickable(onPrinters)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Surface(
@@ -109,14 +115,21 @@ fun SettingsHome(
             }
 
             categories.chunked(2).forEach { pair ->
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Row(
+                    Modifier.fillMaxWidth().height(IntrinsicSize.Min),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
                     pair.forEach { category ->
                         TonalCard(
-                            Modifier.weight(1f).pressClickable { onOpen(category) },
+                            Modifier
+                                .weight(1f)
+                                .fillMaxHeight()
+                                .heightIn(min = 142.dp)
+                                .pressClickable { onOpen(category) },
                         ) {
                             Surface(
                                 shape = RoundedCornerShape(14.dp),
-                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                color = MaterialTheme.colorScheme.secondaryContainer,
                                 modifier = Modifier.size(42.dp),
                             ) {
                                 androidx.compose.foundation.layout.Box(
@@ -127,7 +140,7 @@ fun SettingsHome(
                                         category.icon,
                                         null,
                                         Modifier.size(22.dp),
-                                        tint = MaterialTheme.colorScheme.primary,
+                                        tint = MaterialTheme.colorScheme.onSecondaryContainer,
                                     )
                                 }
                             }
@@ -136,12 +149,15 @@ fun SettingsHome(
                                 category.title,
                                 style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                             )
                             Text(
                                 category.hint,
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 fontSize = 11.sp,
+                                lineHeight = 14.sp,
                                 maxLines = 2,
                                 overflow = TextOverflow.Ellipsis,
                             )
@@ -150,7 +166,7 @@ fun SettingsHome(
                     if (pair.size == 1) Spacer(Modifier.weight(1f))
                 }
             }
-            Spacer(Modifier.height(26.dp))
+            Spacer(Modifier.height(24.dp))
         }
     }
 }

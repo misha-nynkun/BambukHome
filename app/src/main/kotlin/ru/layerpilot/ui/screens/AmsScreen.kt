@@ -296,7 +296,7 @@ private fun AmsUnitCard(unit: AmsUnit, state: PrinterSnapshot, onSlot: (Spool) -
             when {
                 unit.humidityWarn -> "Влажность повышенная — просушите катушки"
                 unit.humidityPercent != null -> "Датчик влажности: ${unit.humidityPercent}% · ${unit.humidityHint}"
-                unit.humidity in 1..5 -> "Датчик влажности: уровень ${unit.humidity}/5 · ${unit.humidityHint}"
+                unit.humidity in 1..5 -> "Датчик влажности: ${unit.humidityLabel} · ${unit.humidityHint}"
                 else -> "Датчик влажности не найден"
             },
             style = MaterialTheme.typography.bodySmall,

@@ -50,6 +50,7 @@ object Lang {
     }
 
     private val codes = listOf("en", "de", "fr", "es", "it", "pt", "pl", "tr", "zh")
+    private val humidityHints = setOf("очень сухо", "сухо", "норма", "влажно", "очень влажно")
 
     private fun row(vararg values: String) = values.toList()
 
@@ -239,6 +240,77 @@ object Lang {
                 "pl" -> "wilgotność $rest"
                 "tr" -> "nem $rest"
                 "zh" -> "湿度 $rest"
+                else -> null
+            }
+        }
+        fun levelHint(hint: String): String = when (hint) {
+            "очень сухо" -> one("очень сухо", language)
+            "сухо" -> one("сухо", language)
+            "норма" -> one("норма", language)
+            "влажно" -> one("влажно", language)
+            "очень влажно" -> one("очень влажно", language)
+            else -> hint
+        }
+        fun levelPrefix(): String? = when (language) {
+            "en" -> "level"
+            "de" -> "Stufe"
+            "fr" -> "niveau"
+            "es" -> "nivel"
+            "it" -> "livello"
+            "pt" -> "nível"
+            "pl" -> "poziom"
+            "tr" -> "seviye"
+            "zh" -> "等级"
+            else -> null
+        }
+        Regex("^([A-E]) · (.+)$").find(text)?.let { m ->
+            val letter = m.groupValues[1]
+            val hint = levelHint(m.groupValues[2])
+            val prefix = levelPrefix() ?: return@let
+            return "$prefix $letter · $hint"
+        }
+        Regex("^(\\d+)% · (.+)$").find(text)?.let { m ->
+            val hint = m.groupValues[2]
+            if (hint !in humidityHints) return@let
+            return "${m.groupValues[1]}% · ${levelHint(hint)}"
+        }
+        Regex("^уровень ([A-E])$").find(text)?.let { m ->
+            val prefix = levelPrefix() ?: return@let
+            return "$prefix ${m.groupValues[1]}"
+        }
+        Regex("^уровень ([A-E]) · (.+)$").find(text)?.let { m ->
+            val prefix = levelPrefix() ?: return@let
+            return "$prefix ${m.groupValues[1]} · ${m.groupValues[2]}"
+        }
+        Regex("^Датчик влажности: ([A-E]) · (.+)$").find(text)?.let { m ->
+            val letter = m.groupValues[1]
+            val hint = levelHint(m.groupValues[2])
+            return when (language) {
+                "en" -> "Humidity sensor: $letter · $hint"
+                "de" -> "Feuchtigkeitssensor: $letter · $hint"
+                "fr" -> "Capteur d'humidité : $letter · $hint"
+                "es" -> "Sensor de humedad: $letter · $hint"
+                "it" -> "Sensore di umidità: $letter · $hint"
+                "pt" -> "Sensor de umidade: $letter · $hint"
+                "pl" -> "Czujnik wilgotności: $letter · $hint"
+                "tr" -> "Nem sensörü: $letter · $hint"
+                "zh" -> "湿度传感器：$letter · $hint"
+                else -> null
+            }
+        }
+        Regex("^Датчик влажности: (\\d+)% · (.+)$").find(text)?.let { m ->
+            val pct = m.groupValues[1]
+            val hint = one(m.groupValues[2], language)
+            return when (language) {
+                "en" -> "Humidity sensor: $pct% · $hint"
+                "de" -> "Feuchtigkeitssensor: $pct % · $hint"
+                "fr" -> "Capteur d'humidité : $pct % · $hint"
+                "es" -> "Sensor de humedad: $pct % · $hint"
+                "it" -> "Sensore di umidità: $pct% · $hint"
+                "pt" -> "Sensor de umidade: $pct% · $hint"
+                "pl" -> "Czujnik wilgotności: $pct% · $hint"
+                "tr" -> "Nem sensörü: %$pct · $hint"
+                "zh" -> "湿度传感器：$pct% · $hint"
                 else -> null
             }
         }
@@ -660,6 +732,13 @@ object Lang {
         "Выгрузить" to row("Unload", "Entladen", "Décharger", "Descargar", "Scarica", "Descarregar", "Wyładuj", "Boşalt", "退料"),
         "ЗАПРАВЛЕНА" to row("LOADED", "GELADEN", "CHARGÉE", "CARGADA", "CARICATA", "CARREGADO", "ZAŁADOWANA", "YÜKLÜ", "已装载"),
         "Как это работает" to row("How it works", "So funktioniert's", "Comment ça marche", "Cómo funciona", "Come funziona", "Como funciona", "Jak to działa", "Nasıl çalışır", "工作原理"),
+        "очень сухо" to row("very dry", "sehr trocken", "très sec", "muy seco", "molto secco", "muito seco", "bardzo sucho", "çok kuru", "非常干燥"),
+        "сухо" to row("dry", "trocken", "sec", "seco", "secco", "seco", "sucho", "kuru", "干燥"),
+        "норма" to row("normal", "normal", "normal", "normal", "normale", "normal", "norma", "normal", "正常"),
+        "влажно" to row("humid", "feucht", "humide", "húmedo", "umido", "úmido", "wilgotno", "nemli", "潮湿"),
+        "очень влажно" to row("very humid", "sehr feucht", "très humide", "muy húmedo", "molto umido", "muito úmido", "bardzo wilgotno", "çok nemli", "非常潮湿"),
+        "Влажность повышенная — просушите катушки" to row("High humidity — dry the spools", "Hohe Luftfeuchtigkeit – Spulen trocknen", "Humidité élevée — séchez les bobines", "Humedad alta — seca las bobinas", "Umidità alta — asciuga le bobine", "Umidade alta — seque os carretéis", "Wysoka wilgotność — osusz szpule", "Nem yüksek — makaraları kurutun", "湿度高——请干燥料卷"),
+        "Датчик влажности не найден" to row("Humidity sensor not found", "Feuchtigkeitssensor nicht gefunden", "Capteur d'humidité introuvable", "Sensor de humedad no encontrado", "Sensore di umidità non trovato", "Sensor de umidade não encontrado", "Nie znaleziono czujnika wilgotności", "Nem sensörü bulunamadı", "未找到湿度传感器"),
         "Влажность в норме" to row("Humidity is normal", "Luftfeuchtigkeit normal", "Humidité normale", "Humedad normal", "Umidità nella norma", "Umidade normal", "Wilgotność w normie", "Nem normal", "湿度正常"),
         "Влажность высокая — просушите катушки" to row("High humidity — dry the spools", "Hohe Luftfeuchtigkeit – Spulen trocknen", "Humidité élevée — séchez les bobines", "Humedad alta — seca las bobinas", "Umidità alta — asciuga le bobine", "Umidade alta — seque os carretéis", "Wysoka wilgotność — osusz szpule", "Nem yüksek — makaraları kurutun", "湿度高——请干燥料卷"),
         "пусто" to row("empty", "leer", "vide", "vacío", "vuoto", "vazio", "puste", "boş", "空"),
@@ -748,6 +827,17 @@ object Lang {
         "Волнистая" to row("Wavy", "Wellig", "Ondulée", "Ondulada", "Ondulata", "Ondulada", "Falista", "Dalgalı", "波浪"),
         "Сильная" to row("Strong", "Stark", "Forte", "Fuerte", "Forte", "Forte", "Mocna", "Güçlü", "强烈"),
         "Волновая анимация" to row("Wave animation", "Wellenanimation", "Animation d'onde", "Animación de onda", "Animazione onda", "Animação de onda", "Animacja fali", "Dalga animasyonu", "波浪动画"),
+        "Волна прогресса" to row("Progress wave", "Fortschrittswelle", "Vague de progression", "Onda de progreso", "Onda di avanzamento", "Onda de progresso", "Fala postępu", "İlerleme dalgası", "进度波浪"),
+        "Волнистый индикатор в кружке печати" to row("Wavy indicator inside the print circle", "Welliger Indikator im Druckkreis", "Indicateur ondulé dans le cercle d'impression", "Indicador ondulado en el círculo de impresión", "Indicatore ondulato nel cerchio di stampa", "Indicador ondulado no círculo de impressão", "Falisty wskaźnik w kole druku", "Baskı çemberinde dalgalı gösterge", "打印圆圈内的波浪指示器"),
+        "Высота волны" to row("Wave height", "Wellenhöhe", "Hauteur de la vague", "Altura de la onda", "Altezza dell'onda", "Altura da onda", "Wysokość fali", "Dalga yüksekliği", "波浪高度"),
+        "Скорость волны" to row("Wave speed", "Wellengeschwindigkeit", "Vitesse de la vague", "Velocidad de la onda", "Velocità dell'onda", "Velocidade da onda", "Prędkość fali", "Dalga hızı", "波浪速度"),
+        "Толщина" to row("Thickness", "Dicke", "Épaisseur", "Grosor", "Spessore", "Espessura", "Grubość", "Kalınlık", "粗细"),
+        "Низкая" to row("Low", "Niedrig", "Basse", "Baja", "Bassa", "Baixa", "Niska", "Düşük", "低"),
+        "Средняя" to row("Medium", "Mittel", "Moyenne", "Media", "Media", "Média", "Średnia", "Orta", "中"),
+        "Высокая" to row("High", "Hoch", "Haute", "Alta", "Alta", "Alta", "Wysoka", "Yüksek", "高"),
+        "Медленно" to row("Slow", "Langsam", "Lent", "Lenta", "Lenta", "Lenta", "Wolno", "Yavaş", "慢"),
+        "Обычно" to row("Normal", "Normal", "Normale", "Normal", "Normale", "Normal", "Normalnie", "Normal", "标准"),
+        "Быстро" to row("Fast", "Schnell", "Rapide", "Rápida", "Veloce", "Rápida", "Szybko", "Hızlı", "快"),
         "Не гасить экран" to row("Keep screen on", "Bildschirm an", "Écran allumé", "Mantener pantalla", "Schermo acceso", "Manter tela ligada", "Ekran włączony", "Ekranı açık tut", "保持屏幕常亮"),
         "Шрифт" to row("Font", "Schrift", "Police", "Fuente", "Carattere", "Fonte", "Czcionka", "Yazı tipi", "字体"),
         "Выбрать шрифт" to row("Choose font", "Schrift wählen", "Choisir une police", "Elegir fuente", "Scegli carattere", "Escolher fonte", "Wybierz czcionkę", "Yazı tipi seç", "选择字体"),
@@ -779,9 +869,110 @@ object Lang {
         "Свет при открытии" to row("Light on open", "Licht beim Öffnen", "Lumière à l'ouverture", "Luz al abrir", "Luce all'apertura", "Luz ao abrir", "Światło przy otwarciu", "Açınca ışık", "打开时开灯"),
         "Токен Thingiverse" to row("Thingiverse token", "Thingiverse-Token", "Jeton Thingiverse", "Token de Thingiverse", "Token Thingiverse", "Token do Thingiverse", "Token Thingiverse", "Thingiverse tokenı", "Thingiverse 令牌"),
         "О приложении" to row("About", "Über die App", "À propos", "Acerca de", "Informazioni", "Sobre", "O aplikacji", "Hakkında", "关于"),
+        "всё по папкам · локально" to row("folders · local only", "Ordner · nur lokal", "dossiers · en local", "carpetas · local", "cartelle · locale", "pastas · local", "foldery · lokalnie", "klasörler · yerel", "分类 · 本地"),
+        "Подключение, профили и ферма" to row("Connection, profiles and farm", "Verbindung, Profile und Farm", "Connexion, profils et ferme", "Conexión, perfiles y granja", "Connessione, profili e farm", "Conexão, perfis e farm", "Połączenie, profile i farma", "Bağlantı, profiller ve çiftlik", "连接、配置与多机"),
+        "Тема, шрифт, язык, рабочий стол" to row("Theme, font, language, home screen", "Design, Schrift, Sprache, Startbildschirm", "Thème, police, langue, écran d'accueil", "Tema, fuente, idioma, inicio", "Tema, font, lingua, schermata iniziale", "Tema, fonte, idioma, tela inicial", "Motyw, czcionka, język, ekran główny", "Tema, yazı tipi, dil, ana ekran", "主题、字体、语言、主屏幕"),
+        "Температуры, уведомления, камера" to row("Temperatures, notifications, camera", "Temperaturen, Benachrichtigungen, Kamera", "Températures, notifications, caméra", "Temperaturas, notificaciones, cámara", "Temperature, notifiche, fotocamera", "Temperaturas, notificações, câmera", "Temperatury, powiadomienia, kamera", "Sıcaklıklar, bildirimler, kamera", "温度、通知、摄像头"),
+        "Питомец, факты и его настройки" to row("Pet, facts and its settings", "Haustier, Fakten und Einstellungen", "Compagnon, faits et réglages", "Mascota, datos y ajustes", "Cucciolo, fatti e impostazioni", "Mascote, fatos e ajustes", "Pupil, fakty i ustawienia", "Evcil hayvan, bilgiler ve ayarlar", "宠物、事实与设置"),
+        "Своя иконка приложения" to row("Custom app icon", "Eigenes App-Symbol", "Icône d'app personnalisée", "Icono de app personalizado", "Icona app personalizzata", "Ícone do app personalizado", "Własna ikona aplikacji", "Özel uygulama simgesi", "自定义应用图标"),
+        "Версия, лицензия и поддержка" to row("Version, license and support", "Version, Lizenz und Support", "Version, licence et support", "Versión, licencia y soporte", "Versione, licenza e supporto", "Versão, licença e suporte", "Wersja, licencja i wsparcie", "Sürüm, lisans ve destek", "版本、许可与支持"),
+        "демо-режим · без железа" to row("demo mode · no hardware", "Demo-Modus · ohne Hardware", "mode démo · sans matériel", "modo demo · sin hardware", "modalità demo · senza hardware", "modo demo · sem hardware", "tryb demo · bez sprzętu", "demo modu · donanımsız", "演示模式 · 无硬件"),
+        "ПРОЕКТ" to row("PROJECT", "PROJEKT", "PROJET", "PROYECTO", "PROGETTO", "PROJETO", "PROJEKT", "PROJE", "项目"),
+        "СВЯЗЬ" to row("CONTACT", "KONTAKT", "CONTACT", "CONTACTO", "CONTATTO", "CONTATO", "KONTAKT", "İLETİŞİM", "联系"),
+        "ПРИВАТНОСТЬ" to row("PRIVACY", "DATENSCHUTZ", "CONFIDENTIALITÉ", "PRIVACIDAD", "PRIVACY", "PRIVACIDADE", "PRYWATNOŚĆ", "GİZLİLİK", "隐私"),
+        "РЕКЛАМА" to row("ADVERTISEMENT", "WERBUNG", "PUBLICITÉ", "PUBLICIDAD", "PUBBLICITÀ", "PUBLICIDADE", "REKLAMA", "REKLAM", "广告"),
+        "Открытый исходный код" to row("Open source", "Open Source", "Code source ouvert", "Código abierto", "Open source", "Código aberto", "Otwarty kod źródłowy", "Açık kaynak", "开源"),
+        "Исходный код на GitHub" to row("Source code on GitHub", "Quellcode auf GitHub", "Code source sur GitHub", "Código fuente en GitHub", "Codice sorgente su GitHub", "Código-fonte no GitHub", "Kod źródłowy na GitHub", "GitHub'da kaynak kod", "GitHub 上的源代码"),
+        "Лицензия MIT" to row("MIT License", "MIT-Lizenz", "Licence MIT", "Licencia MIT", "Licenza MIT", "Licença MIT", "Licencja MIT", "MIT lisansı", "MIT 许可证"),
+        "Политика конфиденциальности" to row("Privacy policy", "Datenschutzerklärung", "Politique de confidentialité", "Política de privacidad", "Informativa sulla privacy", "Política de privacidade", "Polityka prywatności", "Gizlilik politikası", "隐私政策"),
+        "Работает только в локальной сети — напрямую с принтером по Wi-Fi." to row(
+            "Works only on your local network — directly with the printer over Wi-Fi.",
+            "Funktioniert nur im lokalen Netz — direkt mit dem Drucker über WLAN.",
+            "Fonctionne uniquement sur votre réseau local — directement avec l'imprimante en Wi-Fi.",
+            "Funciona solo en tu red local — directamente con la impresora por Wi-Fi.",
+            "Funziona solo sulla rete locale — direttamente con la stampante via Wi-Fi.",
+            "Funciona apenas na rede local — diretamente com a impressora via Wi-Fi.",
+            "Działa tylko w sieci lokalnej — bezpośrednio z drukarką przez Wi-Fi.",
+            "Yalnızca yerel ağda çalışır — Wi-Fi üzerinden doğrudan yazıcıyla.",
+            "仅在本地网络中运行 — 通过 Wi-Fi 直接与打印机通信。"
+        ),
+        "Никаких аккаунтов и облака: данные не хранятся на чужих серверах." to row(
+            "No accounts and no cloud: your data is not stored on anyone else's servers.",
+            "Keine Konten und keine Cloud: Daten werden nicht auf fremden Servern gespeichert.",
+            "Aucun compte ni cloud : les données ne sont pas stockées sur des serveurs tiers.",
+            "Sin cuentas ni nube: los datos no se guardan en servidores ajenos.",
+            "Nessun account né cloud: i dati non sono salvati su server altrui.",
+            "Sem contas e sem nuvem: os dados não ficam em servidores de terceiros.",
+            "Bez kont i chmury: dane nie są przechowywane na obcych serwerach.",
+            "Hesap ve bulut yok: veriler başkalarının sunucularında tutulmaz.",
+            "无账户、无云服务：数据不会存储在任何第三方服务器上。"
+        ),
+        "IP-адрес, код доступа и файлы остаются только на вашем телефоне." to row(
+            "The IP address, access code and files stay only on your phone.",
+            "IP-Adresse, Zugangscode und Dateien bleiben nur auf deinem Telefon.",
+            "L'adresse IP, le code d'accès et les fichiers restent uniquement sur votre téléphone.",
+            "La IP, el código de acceso y los archivos se quedan solo en tu teléfono.",
+            "IP, codice di accesso e file restano solo sul tuo telefono.",
+            "IP, código de acesso e arquivos ficam apenas no seu telefone.",
+            "Adres IP, kod dostępu i pliki pozostają tylko na Twoim telefonie.",
+            "IP adresi, erişim kodu ve dosyalar yalnızca telefonunuzda kalır.",
+            "IP 地址、访问码和文件仅保存在您的手机上。"
+        ),
+        "Приложение не собирает статистику и не передаёт данные третьим лицам." to row(
+            "The app collects no statistics and shares no data with third parties.",
+            "Die App sammelt keine Statistik und gibt keine Daten an Dritte weiter.",
+            "L'application ne collecte aucune statistique et ne transmet aucune donnée à des tiers.",
+            "La app no recopila estadísticas ni comparte datos con terceros.",
+            "L'app non raccoglie statistiche e non condivide dati con terzi.",
+            "O app não coleta estatísticas e não compartilha dados com terceiros.",
+            "Aplikacja nie zbiera statystyk i nie przekazuje danych osobom trzecim.",
+            "Uygulama istatistik toplamaz ve üçüncü taraflarla veri paylaşmaz.",
+            "应用不收集统计数据，也不向第三方传输数据。"
+        ),
+        "Камера идёт по защищённому TLS-соединению, снимки сохраняются только у вас." to row(
+            "The camera uses an encrypted TLS connection; snapshots are saved only on your device.",
+            "Die Kamera läuft über eine TLS-verschlüsselte Verbindung; Aufnahmen werden nur bei dir gespeichert.",
+            "La caméra passe par une connexion TLS chiffrée ; les photos ne sont enregistrées que chez vous.",
+            "La cámara usa una conexión TLS cifrada; las fotos se guardan solo en tu dispositivo.",
+            "La fotocamera usa una connessione TLS crittografata; gli scatti si salvano solo sul tuo dispositivo.",
+            "A câmera usa uma conexão TLS criptografada; as fotos ficam apenas no seu aparelho.",
+            "Kamera używa szyfrowanego połączenia TLS; zdjęcia zapisują się tylko u Ciebie.",
+            "Kamera şifreli TLS bağlantısı kullanır; görüntüler yalnızca cihazınızda saklanır.",
+            "摄像头使用加密的 TLS 连接；快照仅保存在您的设备上。"
+        ),
+        "Подключайся к Invisible Shrimp и верни себе цифровую приватность и оптимизированную связь!" to row(
+            "Join Invisible Shrimp and take back your digital privacy and optimized connectivity!",
+            "Verbinde dich mit Invisible Shrimp und hole dir deine digitale Privatsphäre und optimierte Verbindung zurück!",
+            "Rejoignez Invisible Shrimp et reprenez votre confidentialité numérique et une connexion optimisée !",
+            "Únete a Invisible Shrimp y recupera tu privacidad digital y una conexión optimizada.",
+            "Unisciti a Invisible Shrimp e riprenditi la privacy digitale e una connessione ottimizzata!",
+            "Entre no Invisible Shrimp e recupere sua privacidade digital e conexão otimizada!",
+            "Dołącz do Invisible Shrimp i odzyskaj cyfrową prywatność oraz zoptymalizowaną łączność!",
+            "Invisible Shrimp'e katılın ve dijital gizliliğinizi ve optimize bağlantınızı geri alın!",
+            "加入 Invisible Shrimp，重获数字隐私与优化连接！"
+        ),
         "Версия" to row("Version", "Version", "Version", "Versión", "Versione", "Versão", "Wersja", "Sürüm", "版本"),
         "Пакет" to row("Package", "Paket", "Paquet", "Paquete", "Pacchetto", "Pacote", "Pakiet", "Paket", "包名"),
         "Связь" to row("Connection", "Verbindung", "Connexion", "Conexión", "Connessione", "Conexão", "Połączenie", "Bağlantı", "连接"),
+        "Ферма" to row("Farm", "Farm", "Ferme", "Granja", "Farm", "Farm", "Farma", "Çiftlik", "多机"),
+        "камера" to row("camera", "Kamera", "caméra", "cámara", "fotocamera", "câmera", "kamera", "kamera", "摄像头"),
+        "Данные" to row("Data", "Daten", "Données", "Datos", "Dati", "Dados", "Dane", "Veriler", "数据"),
+        "Иконка" to row("Icon", "Symbol", "Icône", "Icono", "Icona", "Ícone", "Ikona", "Simge", "图标"),
+        "до 8 принтеров одновременно" to row("up to 8 printers at once", "bis zu 8 Drucker gleichzeitig", "jusqu'à 8 imprimantes à la fois", "hasta 8 impresoras a la vez", "fino a 8 stampanti insieme", "até 8 impressoras ao mesmo tempo", "do 8 drukarek jednocześnie", "aynı anda 8 yazıcıya kadar", "最多同时 8 台打印机"),
+        "только на телефоне" to row("phone only", "nur auf dem Telefon", "uniquement sur le téléphone", "solo en el teléfono", "solo sul telefono", "somente no telefone", "tylko na telefonie", "yalnızca telefonda", "仅在手机上"),
+        "Ни подписок и ни рекламы. Управление принтером работает локально: IP, код доступа " +
+            "и файлы остаются между телефоном и принтером в домашней сети. " +
+            "Облако, аккаунты и реклама не используются." to row(
+            "No subscriptions and no ads. Printer control works locally: IP, access code and files stay between your phone and the printer on your home network. No cloud, accounts or ads.",
+            "Keine Abos und keine Werbung. Die Druckersteuerung läuft lokal: IP, Zugangscode und Dateien bleiben zwischen Telefon und Drucker im Heimnetz. Keine Cloud, keine Konten, keine Werbung.",
+            "Aucun abonnement ni publicité. Le contrôle de l'imprimante fonctionne en local : l'IP, le code d'accès et les fichiers restent entre le téléphone et l'imprimante sur le réseau domestique. Pas de cloud, de compte ni de publicité.",
+            "Sin suscripciones ni anuncios. El control de la impresora funciona en local: la IP, el código de acceso y los archivos se quedan entre el teléfono y la impresora en la red doméstica. Sin nube, cuentas ni anuncios.",
+            "Nessun abbonamento e nessuna pubblicità. Il controllo della stampante funziona in locale: IP, codice di accesso e file restano tra telefono e stampante sulla rete domestica. Nessun cloud, account o pubblicità.",
+            "Sem assinaturas e sem anúncios. O controle da impressora funciona localmente: IP, código de acesso e arquivos ficam entre o telefone e a impressora na rede doméstica. Sem nuvem, contas ou anúncios.",
+            "Bez subskrypcji i reklam. Sterowanie drukarką działa lokalnie: IP, kod dostępu i pliki pozostają między telefonem a drukarką w sieci domowej. Bez chmury, kont i reklam.",
+            "Abonelik ve reklam yok. Yazıcı kontrolü yerel çalışır: IP, erişim kodu ve dosyalar telefon ile yazıcı arasında ev ağında kalır. Bulut, hesap ve reklam yok.",
+            "无订阅、无广告。打印机控制完全在本地运行：IP、访问码和文件只在手机与家庭网络中的打印机之间传输。不使用云、账户或广告。"
+        ),
         "Полностью бесплатно" to row("Completely free", "Völlig kostenlos", "Entièrement gratuit", "Totalmente gratis", "Completamente gratis", "Totalmente grátis", "Całkowicie bezpłatnie", "Tamamen ücretsiz", "完全免费"),
         "Связаться с автором" to row("Contact the author", "Autor kontaktieren", "Contacter l'auteur", "Contactar al autor", "Contatta l'autore", "Contatar o autor", "Kontakt z autorem", "Yazarla iletişim", "联系作者"),
         "Telegram · идеи, баги, вопросы" to row("Telegram · ideas, bugs, questions", "Telegram · Ideen, Fehler, Fragen", "Telegram · idées, bugs, questions", "Telegram · ideas, errores, preguntas", "Telegram · idee, bug, domande", "Telegram · ideias, bugs, perguntas", "Telegram · pomysły, błędy, pytania", "Telegram · fikirler, hatalar, sorular", "Telegram · 想法、问题、疑问"),
@@ -796,10 +987,56 @@ object Lang {
             "Bir hata buldunuz veya yazıcı modelinizle bir şey çalışmıyor — Telegram'dan yazın. Modeli, ürün yazılımı sürümünü ve tam olarak neyin yanlış gittiğini belirtin: bu, düzeltmeyi hızlandırır.",
             "发现 bug 或你的打印机型号有问题？请在 Telegram 上留言，并附上型号、固件版本和具体问题：这样能更快修复。"
         ),
-        "Сбросить подключение" to row("Reset connection", "Verbindung löschen", "Réinitialiser la connexion", "Restablecer conexión", "Reimposta connessione", "Redefinir conexão", "Resetuj połączenie", "Bağlantıyı sıfırla", "重置连接"),
         "Язык приложения" to row("App language", "App-Sprache", "Langue de l'app", "Idioma de la app", "Lingua app", "Idioma do app", "Język aplikacji", "Uygulama dili", "应用语言"),
         "ПОДКЛЮЧЕН" to row("CONNECTED", "VERBUNDEN", "CONNECTÉ", "CONECTADO", "CONNESSO", "CONECTADO", "POŁĄCZONY", "BAĞLI", "已连接"),
+        "ГОТОВ" to row("READY", "BEREIT", "PRÊT", "LISTO", "PRONTO", "PRONTO", "GOTOWY", "HAZIR", "就绪"),
+        "Полная калибровка" to row("Full calibration", "Vollständige Kalibrierung", "Calibration complète", "Calibración completa", "Calibrazione completa", "Calibração completa", "Pełna kalibracja", "Tam kalibrasyon", "完整校准"),
+        "Калибровать принтер" to row("Calibrate printer", "Drucker kalibrieren", "Calibrer l'imprimante", "Calibrar impresora", "Calibra stampante", "Calibrar impressora", "Kalibruj drukarkę", "Yazıcıyı kalibre et", "校准打印机"),
+        "Сначала дождитесь окончания печати" to row("Wait for the print to finish first", "Warte zuerst, bis der Druck fertig ist", "Attendez d'abord la fin de l'impression", "Espera primero a que termine la impresión", "Attendi prima la fine della stampa", "Aguarde primeiro o fim da impressão", "Najpierw poczekaj na koniec druku", "Önce baskının bitmesini bekleyin", "请先等待打印结束"),
+        "Полная калибровка запущена" to row("Full calibration started", "Vollständige Kalibrierung gestartet", "Calibration complète lancée", "Calibración completa iniciada", "Calibrazione completa avviata", "Calibração completa iniciada", "Pełna kalibracja uruchomiona", "Tam kalibrasyon başlatıldı", "完整校准已开始"),
+        "Калибровка принтера" to row("Printer calibration", "Druckerkalibrierung", "Calibration de l'imprimante", "Calibración de la impresora", "Calibrazione della stampante", "Calibração da impressora", "Kalibracja drukarki", "Yazıcı kalibrasyonu", "打印机校准"),
+        "Принтер выровняет стол, проверит вибрации и шум моторов. " +
+            "Это занимает несколько минут и требует свободного стола." to row(
+            "The printer will level the bed and check vibration and motor noise. It takes a few minutes and needs an empty bed.",
+            "Der Drucker nivelliert das Bett und prüft Vibrationen und Motorgeräusche. Das dauert einige Minuten und erfordert ein freies Bett.",
+            "L'imprimante va niveler le plateau et vérifier les vibrations et le bruit des moteurs. Cela prend quelques minutes et nécessite un plateau vide.",
+            "La impresora nivelará la cama y comprobará vibraciones y ruido de motores. Tarda unos minutos y requiere una cama vacía.",
+            "La stampante livellerà il piano e controllerà vibrazioni e rumore dei motori. Richiede alcuni minuti e un piano libero.",
+            "A impressora vai nivelar a mesa e verificar vibrações e ruído dos motores. Leva alguns minutos e exige uma mesa vazia.",
+            "Drukarka wypoziomuje stół i sprawdzi drgania oraz hałas silników. To zajmuje kilka minut i wymaga pustego stołu.",
+            "Yazıcı tablayı seviyeleyecek, titreşim ve motor gürültüsünü kontrol edecek. Birkaç dakika sürer ve boş bir tabla gerektirir.",
+            "打印机将调平热床并检查振动和电机噪音。需要几分钟，且热床上不能有模型。"
+        ),
+        "Принтер выровняет стол, проверит вибрации и шум моторов " +
+            "и откалибрует лидар. Это занимает несколько минут и требует свободного стола." to row(
+            "The printer will level the bed, check vibration and motor noise, and calibrate the lidar. It takes a few minutes and needs an empty bed.",
+            "Der Drucker nivelliert das Bett, prüft Vibrationen und Motorgeräusche und kalibriert den Lidar. Das dauert einige Minuten und erfordert ein freies Bett.",
+            "L'imprimante va niveler le plateau, vérifier les vibrations et le bruit des moteurs et calibrer le lidar. Cela prend quelques minutes et nécessite un plateau vide.",
+            "La impresora nivelará la cama, comprobará vibraciones y ruido de motores y calibrará el lidar. Tarda unos minutos y requiere una cama vacía.",
+            "La stampante livellerà il piano, controllerà vibrazioni e rumore dei motori e calibrerà il lidar. Richiede alcuni minuti e un piano libero.",
+            "A impressora vai nivelar a mesa, verificar vibrações e ruído dos motores e calibrar o lidar. Leva alguns minutos e exige uma mesa vazia.",
+            "Drukarka wypoziomuje stół, sprawdzi drgania i hałas silników oraz skalibruje lidar. To zajmuje kilka minut i wymaga pustego stołu.",
+            "Yazıcı tablayı seviyeleyecek, titreşim ve motor gürültüsünü kontrol edecek ve lidarı kalibre edecek. Birkaç dakika sürer ve boş bir tabla gerektirir.",
+            "打印机将调平热床、检查振动和电机噪音并校准激光雷达。需要几分钟，且热床上不能有模型。"
+        ),
+        "Запустить" to row("Start", "Starten", "Lancer", "Iniciar", "Avvia", "Iniciar", "Uruchom", "Başlat", "开始"),
+        "Калибровка" to row("Calibration", "Kalibrierung", "Calibration", "Calibración", "Calibrazione", "Calibração", "Kalibracja", "Kalibrasyon", "校准"),
+        "Стол, вибрации и шум моторов — как в Bambu Studio" to row(
+            "Bed, vibration and motor noise — like in Bambu Studio",
+            "Bett, Vibration und Motorgeräusch — wie in Bambu Studio",
+            "Plateau, vibrations et bruit des moteurs — comme dans Bambu Studio",
+            "Cama, vibraciones y ruido de motores — como en Bambu Studio",
+            "Piano, vibrazioni e rumore dei motori — come in Bambu Studio",
+            "Mesa, vibrações e ruído dos motores — como no Bambu Studio",
+            "Stół, drgania i hałas silników — jak w Bambu Studio",
+            "Tabla, titreşim ve motor gürültüsü — Bambu Studio'daki gibi",
+            "热床、振动和电机噪音 — 与 Bambu Studio 一致"
+        ),
+        "Доступно после окончания печати" to row("Available after the print finishes", "Verfügbar nach Druckende", "Disponible après la fin de l'impression", "Disponible al terminar la impresión", "Disponibile a stampa terminata", "Disponível após o fim da impressão", "Dostępne po zakończeniu druku", "Baskı bittikten sonra kullanılabilir", "打印结束后可用"),
         "Telegram-канал" to row("Telegram channel", "Telegram-Kanal", "Chaîne Telegram", "Canal de Telegram", "Canale Telegram", "Canal do Telegram", "Kanał Telegram", "Telegram kanalı", "Telegram 频道"),
+        "Телеграм-канал" to row("Telegram channel", "Telegram-Kanal", "Chaîne Telegram", "Canal de Telegram", "Canale Telegram", "Canal do Telegram", "Kanał Telegram", "Telegram kanalı", "Telegram 频道"),
+        "О теме на 4PDA" to row("4PDA thread", "4PDA-Thread", "Sujet 4PDA", "Tema en 4PDA", "Thread su 4PDA", "Tópico no 4PDA", "Wątek na 4PDA", "4PDA konusu", "4PDA 主题"),
+        "Обсуждение на форуме 4PDA" to row("Discussion on the 4PDA forum", "Diskussion im 4PDA-Forum", "Discussion sur le forum 4PDA", "Debate en el foro 4PDA", "Discussione sul forum 4PDA", "Discussão no fórum 4PDA", "Dyskusja na forum 4PDA", "4PDA forumunda tartışma", "4PDA 论坛讨论"),
         "Новости, релизы и обсуждения" to row("News, releases and discussions", "Neuigkeiten, Releases und Diskussionen", "Actualités, versions et discussions", "Noticias, versiones y debates", "Novità, versioni e discussioni", "Notícias, versões e discussões", "Nowości, wydania i dyskusje", "Haberler, sürümler ve tartışmalar", "新闻、版本与讨论"),
         "Сборка" to row("Build", "Build", "Build", "Compilación", "Build", "Build", "Kompilacja", "Derleme", "版本类型"),
         "официальная" to row("official", "offiziell", "officielle", "oficial", "ufficiale", "oficial", "oficjalna", "resmî", "官方"),
@@ -828,16 +1065,16 @@ object Lang {
             "Uygulama imzası orijinalle eşleşmiyor. Orijinal ve destek: https://t.me/BambukHome. Bu uygulamayı satın aldıysanız dolandırıldınız.",
             "应用签名与原始版本不一致。原版与支持：https://t.me/BambukHome。如果你购买了此应用，你被骗了。"
         ),
-        "BambukHome Freeware License: личное использование бесплатно; продажа, ребрендинг и присвоение авторства запрещены." to row(
-            "BambukHome Freeware License: free for personal use; selling, rebranding and claiming authorship are prohibited.",
-            "BambukHome Freeware License: kostenlos für die persönliche Nutzung; Verkauf, Rebranding und das Beanspruchen der Urheberschaft sind untersagt.",
-            "BambukHome Freeware License : gratuit pour un usage personnel ; la vente, le rebranding et l'attribution de la paternité sont interdits.",
-            "BambukHome Freeware License: gratis para uso personal; se prohíben la venta, el rebranding y la atribución de autoría.",
-            "BambukHome Freeware License: gratuito per uso personale; vendita, rebranding e attribuzione della paternità sono vietati.",
-            "BambukHome Freeware License: gratuito para uso pessoal; venda, rebranding e atribuição de autoria são proibidos.",
-            "BambukHome Freeware License: bezpłatna do użytku osobistego; sprzedaż, rebranding i przypisywanie autorstwa są zabronione.",
-            "BambukHome Freeware License: kişisel kullanım için ücretsizdir; satış, yeniden markalama ve yazarlık iddiası yasaktır.",
-            "BambukHome Freeware License：个人使用免费；禁止销售、改名换标和冒充作者。"
+        "BambukHome распространяется по лицензии MIT. Copyright © 2026 BambukHome / mikhail_qqq4." to row(
+            "BambukHome is distributed under the MIT License. Copyright © 2026 BambukHome / mikhail_qqq4.",
+            "BambukHome wird unter der MIT-Lizenz vertrieben. Copyright © 2026 BambukHome / mikhail_qqq4.",
+            "BambukHome est distribué sous licence MIT. Copyright © 2026 BambukHome / mikhail_qqq4.",
+            "BambukHome se distribuye bajo la licencia MIT. Copyright © 2026 BambukHome / mikhail_qqq4.",
+            "BambukHome è distribuito con licenza MIT. Copyright © 2026 BambukHome / mikhail_qqq4.",
+            "BambukHome é distribuído sob a licença MIT. Copyright © 2026 BambukHome / mikhail_qqq4.",
+            "BambukHome jest rozpowszechniany na licencji MIT. Copyright © 2026 BambukHome / mikhail_qqq4.",
+            "BambukHome MIT lisansı altında dağıtılır. Copyright © 2026 BambukHome / mikhail_qqq4.",
+            "BambukHome 以 MIT 许可证分发。Copyright © 2026 BambukHome / mikhail_qqq4。"
         ),
         "BambukHome — независимый клиент. Не связан с Bambu Lab; названия моделей используются только для совместимости. Протокол неофициальный: после обновления прошивки часть команд может измениться." to row(
             "BambukHome is an independent client. Not affiliated with Bambu Lab; model names are used for compatibility only. The protocol is unofficial: some commands may change after a firmware update.",

@@ -28,11 +28,11 @@ data class PrinterProfile(
 
     companion object {
         fun fromJson(obj: JSONObject): PrinterProfile = PrinterProfile(
-            id = obj.optString("id").ifBlank { UUID.randomUUID().toString() },
-            name = obj.optString("name").ifBlank { "Bambu" },
-            host = obj.optString("host"),
-            accessCode = obj.optString("code"),
-            serial = obj.optString("serial"),
+            id = obj.optString("id").ifBlank { UUID.randomUUID().toString() }.take(64),
+            name = obj.optString("name").ifBlank { "Bambu" }.take(120),
+            host = obj.optString("host").take(255),
+            accessCode = obj.optString("code").take(64),
+            serial = obj.optString("serial").take(64),
             model = PrinterModel.fromName(obj.optString("model")),
             demo = obj.optBoolean("demo"),
             demoAms = obj.optBoolean("demo_ams", true),
@@ -48,7 +48,7 @@ data class PrinterProfile(
 fun decodePrinterProfiles(raw: String): List<PrinterProfile> = runCatching {
     if (raw.isBlank()) return emptyList()
     val array = JSONArray(raw)
-    (0 until array.length()).mapNotNull { index ->
+    (0 until minOf(array.length(), 200)).mapNotNull { index ->
         array.optJSONObject(index)?.let { PrinterProfile.fromJson(it) }
     }
 }.getOrDefault(emptyList())

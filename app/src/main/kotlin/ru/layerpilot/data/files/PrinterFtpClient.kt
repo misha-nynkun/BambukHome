@@ -51,7 +51,7 @@ class PrinterFtpClient(
         onProgress: (sent: Long, total: Long) -> Unit = { _, _ -> },
     ): String = withFtp { ftp ->
         val dir = normalize(folder)
-        val safeName = name.replace('/', '_').replace('\\', '_')
+        val safeName = safeFileName(name)
         val path = join(dir, safeName)
         ftp.store(path, input) { sent, _ -> onProgress(sent, total) }
         path
@@ -94,24 +94,48 @@ class PrinterFtpClient(
         }
     }
 
-    private fun friendly(e: Exception): String = when {
-        e.message?.contains("Connection refused", true) == true ->
-            "порт $port закрыт — включите LAN-режим на принтере"
-        e.message?.contains("timeout", true) == true ->
-            "принтер не ответил по FTPS (порт $port) — проверьте Wi-Fi и IP"
-        e.message?.contains("session", true) == true ->
-            "TLS-сессия не принята принтером"
-        e is javax.net.ssl.SSLException ->
-            "TLS-соединение не установилось (порт 990)"
-        e.message?.contains("530", true) == true ->
-            "неверный код доступа"
-        else -> e.message ?: e.javaClass.simpleName
+    private fun friendly(e: Exception): String {
+        val messages = generateSequence<Throwable>(e) { it.cause }
+            .mapNotNull { it.message }
+            .toList()
+        return when {
+            messages.any { it.contains("Сертификат принтера", true) } ->
+                "сертификат принтера изменился — пересохраните подключение"
+            messages.any { it.contains("Connection refused", true) } ->
+                "порт $port закрыт — включите LAN-режим на принтере"
+            messages.any { it.contains("timeout", true) } ->
+                "принтер не ответил по FTPS (порт $port) — проверьте Wi-Fi и IP"
+            messages.any { it.contains("session", true) } ->
+                "TLS-сессия не принята принтером"
+            e is javax.net.ssl.SSLException ->
+                "TLS-соединение не установилось (порт $port)"
+            messages.any { it.contains("530", true) } ->
+                "неверный код доступа"
+            else -> messages.firstOrNull() ?: e.javaClass.simpleName
+        }
     }
 
     private fun normalize(path: String): String {
-        val p = path.trim()
-        if (p.isEmpty() || p == "/") return "/"
-        return "/" + p.trim('/')
+        val cleaned = path.trim().replace('\\', '/')
+        if (cleaned.isEmpty()) return "/"
+        if (cleaned.any { it.code < 0x20 }) {
+            throw FtpException("Недопустимый символ в пути")
+        }
+        val parts = cleaned.split('/').filter { it.isNotEmpty() }
+        if (parts.any { it == "." || it == ".." }) {
+            throw FtpException("Недопустимый путь")
+        }
+        return if (parts.isEmpty()) "/" else "/" + parts.joinToString("/")
+    }
+
+    private fun safeFileName(name: String): String {
+        val base = name.substringAfterLast('/').substringAfterLast('\\').trim()
+        val cleaned = base
+            .map { if (it == '/' || it == '\\' || it.code < 0x20) '_' else it }
+            .joinToString("")
+            .trim()
+            .take(120)
+        return if (cleaned.isBlank() || cleaned == "." || cleaned == "..") "upload.bin" else cleaned
     }
 
     private fun join(dir: String, name: String): String =

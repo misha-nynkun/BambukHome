@@ -3,17 +3,31 @@ package ru.layerpilot
 import android.app.Application
 import android.app.NotificationChannel
 import android.app.NotificationManager
-import android.os.Build
+import ru.layerpilot.data.printer.PrinterMonitor
+import ru.layerpilot.data.security.PrinterTls
+import ru.layerpilot.data.settings.SettingsRepository
+import ru.layerpilot.data.stats.StatsRepository
 
 class LayerPilotApp : Application() {
 
+    /** Живут весь процесс: записи настроек и статистики не теряются при смене Activity. */
+    lateinit var settingsRepo: SettingsRepository
+        private set
+    lateinit var statsRepo: StatsRepository
+        private set
+    lateinit var printerMonitor: PrinterMonitor
+        private set
+
     override fun onCreate() {
         super.onCreate()
+        PrinterTls.init(this)
         createNotificationChannel()
+        settingsRepo = SettingsRepository(this)
+        statsRepo = StatsRepository(this)
+        printerMonitor = PrinterMonitor(this, settingsRepo, statsRepo)
     }
 
     private fun createNotificationChannel() {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
         val manager = getSystemService(NotificationManager::class.java)
         val events = NotificationChannel(
             CHANNEL_PRINTER,

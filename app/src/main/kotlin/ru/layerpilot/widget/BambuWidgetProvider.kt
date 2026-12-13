@@ -60,18 +60,6 @@ object WidgetUpdater {
                 "Сопло ${p.getFloat("nozzle", 0f).toInt()}° · стол ${p.getFloat("bed", 0f).toInt()}°",
             )
             views.setTextViewText(R.id.widget_job, job)
-            val pause = PendingIntent.getActivity(
-                context, 101,
-                Intent(context, MainActivity::class.java).putExtra("printer_action", "pause"),
-                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
-            )
-            val resume = PendingIntent.getActivity(
-                context, 102,
-                Intent(context, MainActivity::class.java).putExtra("printer_action", "resume"),
-                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
-            )
-            views.setOnClickPendingIntent(R.id.widget_pause, pause)
-            views.setOnClickPendingIntent(R.id.widget_resume, resume)
         }
         val open = PendingIntent.getActivity(
             context, 100,
@@ -79,6 +67,7 @@ object WidgetUpdater {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
         views.setOnClickPendingIntent(R.id.widget_title, open)
+        views.setOnClickPendingIntent(R.id.widget_status, open)
         return views
     }
 }

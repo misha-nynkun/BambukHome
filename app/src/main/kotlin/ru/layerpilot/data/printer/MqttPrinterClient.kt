@@ -10,25 +10,22 @@ import org.eclipse.paho.client.mqttv3.MqttException
 import org.eclipse.paho.client.mqttv3.MqttMessage
 import org.eclipse.paho.client.mqttv3.persist.MemoryPersistence
 import org.json.JSONObject
-import java.security.SecureRandom
-import java.security.cert.X509Certificate
+import ru.layerpilot.data.security.PrinterTls
 import java.util.UUID
-import javax.net.ssl.SSLContext
-import javax.net.ssl.TrustManager
-import javax.net.ssl.X509TrustManager
 
 /**
  * Локальный MQTT-канал принтера. Принтер использует самоподписанный сертификат,
- * поэтому соединение шифруется, но сертификат не проверяется по цепочке — как в
- * Bambu Studio и в боте: доверяем только конкретному IP в домашней сети.
+ * поэтому цепочка не проверяется стандартным CA, но сертификат пинится при
+ * первом подключении (см. [PrinterTls]) — подмена на лету не пройдёт.
  */
 class MqttPrinterClient(
     private val config: PrinterConfig,
     private val onJson: (JSONObject) -> Unit,
     private val onStatus: (ConnectionStatus) -> Unit,
 ) {
-    private val topicReport = "device/${config.serial}/report"
-    private val topicRequest = "device/${config.serial}/request"
+    private val serial = config.serial.trim().filter { it.isLetterOrDigit() || it == '_' || it == '-' }
+    private val topicReport = "device/$serial/report"
+    private val topicRequest = "device/$serial/request"
     private var client: MqttAsyncClient? = null
     private var sequence = 0L
     private val lock = Any()
@@ -38,6 +35,10 @@ class MqttPrinterClient(
 
     fun connect() {
         closed = false
+        if (serial.isBlank()) {
+            onStatus(ConnectionStatus.Error("неверный серийный номер"))
+            return
+        }
         val uri = "ssl://${config.host}:8883"
         try {
             val mqtt = MqttAsyncClient(uri, "layerpilot-${UUID.randomUUID().toString().take(8)}", MemoryPersistence())
@@ -56,8 +57,14 @@ class MqttPrinterClient(
                 }
 
                 override fun messageArrived(topic: String?, message: MqttMessage?) {
-                    val text = message?.payload?.toString(Charsets.UTF_8) ?: return
-                    runCatching { JSONObject(text) }.onSuccess(onJson)
+                    val payload = message?.payload ?: return
+                    if (payload.size > 2_000_000) return
+                    val text = payload.toString(Charsets.UTF_8)
+                    // Данные приходят из локальной сети: битый пакет не должен
+                    // ронять поток Paho и всё приложение.
+                    runCatching { JSONObject(text) }.onSuccess { json ->
+                        runCatching { onJson(json) }
+                    }
                 }
 
                 override fun deliveryComplete(token: IMqttDeliveryToken?) = Unit
@@ -69,7 +76,7 @@ class MqttPrinterClient(
                 password = config.accessCode.toCharArray()
                 connectionTimeout = 10
                 keepAliveInterval = 30
-                socketFactory = trustAllContext().socketFactory
+                socketFactory = PrinterTls.sslContext(config.host, 8883).socketFactory
                 runCatching { isHttpsHostnameVerificationEnabled = false }
             }
             onStatus(ConnectionStatus.Connecting)
@@ -90,8 +97,12 @@ class MqttPrinterClient(
         closed = true
         val mqtt = client ?: return
         client = null
-        runCatching { mqtt.disconnectForcibly(200, 200, false) }
-        runCatching { mqtt.close() }
+        // Paho может ждать до 200 мс на disconnectForcibly. Не блокируем
+        // главный поток при смене принтера/настроек.
+        Thread({
+            runCatching { mqtt.disconnectForcibly(200, 200, false) }
+            runCatching { mqtt.close() }
+        }, "layerpilot-mqtt-close").apply { isDaemon = true }.start()
     }
 
     fun publish(payload: JSONObject): Boolean {
@@ -118,24 +129,24 @@ class MqttPrinterClient(
             .put("push_target", 1)))
     }
 
-    private fun describe(t: Throwable?): String = when {
-        t == null -> "не удалось подключиться"
-        t.message?.contains("NOT_AUTHORIZED", true) == true -> "неверный код доступа"
-        t.message?.contains("timeout", true) == true -> "принтер не отвечает"
-        t.message?.contains("Connection refused", true) == true -> "порт 8883 закрыт"
-        else -> t.message ?: t.javaClass.simpleName
-    }
-
-    companion object {
-        fun trustAllContext(): SSLContext {
-            val manager = object : X509TrustManager {
-                override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) = Unit
-                override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?) = Unit
-                override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()
-            }
-            val ctx = SSLContext.getInstance("TLS")
-            ctx.init(null, arrayOf<TrustManager>(manager), SecureRandom())
-            return ctx
+    private fun describe(t: Throwable?): String {
+        val chain = generateSequence(t) { it.cause }.toList()
+        if (chain.any { it.message?.contains("Сертификат принтера", true) == true } ||
+            chain.any { it is java.security.cert.CertificateException }
+        ) {
+            return "сертификат принтера изменился — пересохраните подключение"
         }
+        if (chain.any { it.message?.contains("NOT_AUTHORIZED", true) == true }) {
+            return "неверный код доступа"
+        }
+        if (chain.any { it.message?.contains("timeout", true) == true }) {
+            return "принтер не отвечает"
+        }
+        if (chain.any { it.message?.contains("Connection refused", true) == true }) {
+            return "порт 8883 закрыт"
+        }
+        return chain.firstOrNull { !it.message.isNullOrBlank() }?.message
+            ?: t?.javaClass?.simpleName
+            ?: "не удалось подключиться"
     }
 }

@@ -1,10 +1,7 @@
 package ru.layerpilot.notifications
 
 import android.annotation.SuppressLint
-
 import android.app.Notification
-import android.app.NotificationChannel
-import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
@@ -56,35 +53,38 @@ object PrintNotifications {
     }
 
     fun build(context: Context, snapshot: PrinterSnapshot, printerName: String): Notification {
-        val title = snapshot.jobName.ifBlank {
-            when (snapshot.phase) {
-                PrintPhase.PREPARE -> Lang.translate("Подготовка")
-                PrintPhase.PAUSED -> Lang.translate("Пауза")
-                else -> Lang.translate("Печать")
+        val active = snapshot.phase == PrintPhase.PREPARE ||
+            snapshot.phase == PrintPhase.PRINTING || snapshot.phase == PrintPhase.PAUSED
+        val title = if (!active) {
+            "BambukHome"
+        } else {
+            snapshot.jobName.ifBlank {
+                when (snapshot.phase) {
+                    PrintPhase.PREPARE -> Lang.translate("Подготовка")
+                    PrintPhase.PAUSED -> Lang.translate("Пауза")
+                    else -> Lang.translate("Печать")
+                }
             }
         }
-        val layerWord = when (Lang.code) {
-            "ru" -> "слой"
-            "de" -> "Schicht"
-            "fr" -> "couche"
-            "es" -> "capa"
-            "it" -> "strato"
-            "pt" -> "camada"
-            "pl" -> "warstwa"
-            "tr" -> "katman"
-            "zh" -> "层"
-            else -> "layer"
-        }
-        val line = when (snapshot.phase) {
-            PrintPhase.PREPARE -> Lang.translate(snapshot.stageLabel.ifBlank { "Нагрев и калибровка" })
-            PrintPhase.PAUSED -> "${Lang.translate("Пауза")} · ${snapshot.progress}%"
-            else -> buildList {
-                add("${snapshot.progress}%")
-                if (snapshot.totalLayers > 0) {
-                    add("$layerWord ${snapshot.layer}/${snapshot.totalLayers}")
-                }
-                if (snapshot.remainingMin > 0) add(Lang.translate(snapshot.remainingLabel))
-            }.joinToString(" · ")
+        val line = if (!active) {
+            when (snapshot.phase) {
+                PrintPhase.FINISHED ->
+                    "«${snapshot.jobName.ifBlank { "Модель" }}» готова"
+                PrintPhase.FAILED ->
+                    snapshot.errors.firstOrNull()?.text?.ifBlank { "Проверьте принтер" }
+                        ?: "Проверьте принтер"
+                PrintPhase.OFFLINE -> "Проверьте Wi-Fi и питание принтера"
+                else -> "Слежу за принтером"
+            }
+        } else {
+            when (snapshot.phase) {
+                PrintPhase.PREPARE -> Lang.translate(snapshot.stageLabel.ifBlank { "Нагрев и калибровка" })
+                PrintPhase.PAUSED -> "${Lang.translate("Пауза")} · ${snapshot.progress}%"
+                else -> buildList {
+                    add("${snapshot.progress}%")
+                    if (snapshot.remainingMin > 0) add(Lang.translate(snapshot.remainingLabel))
+                }.joinToString(" · ")
+            }
         }
         val pending = PendingIntent.getActivity(
             context, 0, Intent(context, MainActivity::class.java),
@@ -103,26 +103,12 @@ object PrintNotifications {
             .setCategory(Notification.CATEGORY_PROGRESS)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setColor(0xFF8FE39A.toInt())
-        if (snapshot.phase == PrintPhase.PREPARE) {
-            builder.setProgress(0, 0, true)
-        } else {
-            builder.setProgress(100, snapshot.progress.coerceIn(0, 100), false)
+        when {
+            snapshot.phase == PrintPhase.PREPARE -> builder.setProgress(0, 0, true)
+            active -> builder.setProgress(100, snapshot.progress.coerceIn(0, 100), false)
         }
-        if (snapshot.phase == PrintPhase.PRINTING || snapshot.phase == PrintPhase.PAUSED) {
-            builder.addAction(
-                androidx.core.app.NotificationCompat.Action.Builder(
-                    R.drawable.ic_stat_bambuk,
-                    if (snapshot.phase == PrintPhase.PRINTING) "Пауза" else "Продолжить",
-                    actionIntent(context, if (snapshot.phase == PrintPhase.PRINTING) "pause" else "resume"),
-                ).build(),
-            )
-            builder.addAction(
-                androidx.core.app.NotificationCompat.Action.Builder(
-                    R.drawable.ic_stat_bambuk,
-                    "Стоп", actionIntent(context, "stop"),
-                ).build(),
-            )
-        }
+        // В шторке не должно быть «Пауза» и «Стоп»: случайное нажатие
+        // останавливает печать. Управление — только внутри приложения.
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             builder.setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE)
         }
@@ -138,33 +124,7 @@ object PrintNotifications {
         }
     }
 
-    private fun actionIntent(context: Context, action: String): PendingIntent =
-        PendingIntent.getActivity(
-            context,
-            action.hashCode(),
-            Intent(context, MainActivity::class.java).putExtra("printer_action", action),
-            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
-        )
-
     fun cancel(context: Context) {
         runCatching { NotificationManagerCompat.from(context).cancel(ID) }
     }
-
-    @Suppress("unused")
-    fun addProgressChannel(manager: NotificationManager) {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
-        val channel = NotificationChannel(
-            LayerPilotApp.CHANNEL_PROGRESS,
-            "Прогресс печати",
-            NotificationManager.IMPORTANCE_LOW,
-        ).apply {
-            description = "Тихий прогресс в шторке: без звука и вибрации"
-            setShowBadge(false)
-            setSound(null, null)
-            enableVibration(false)
-            enableLights(false)
-        }
-        manager.createNotificationChannel(channel)
-    }
-
 }

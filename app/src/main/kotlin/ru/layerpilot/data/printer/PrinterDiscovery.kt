@@ -13,11 +13,13 @@ data class FoundPrinter(val name: String, val host: String, val port: Int)
 class PrinterDiscovery(private val context: Context) {
     private val _found = MutableStateFlow<List<FoundPrinter>>(emptyList())
     val found: StateFlow<List<FoundPrinter>> = _found.asStateFlow()
+    @Volatile private var running = false
     private var manager: NsdManager? = null
     private var listener: NsdManager.DiscoveryListener? = null
 
     fun start() {
         stop()
+        running = true
         _found.value = emptyList()
         val nsd = context.getSystemService(Context.NSD_SERVICE) as? NsdManager ?: return
         manager = nsd
@@ -33,6 +35,7 @@ class PrinterDiscovery(private val context: Context) {
                     nsd.resolveService(serviceInfo, object : NsdManager.ResolveListener {
                         override fun onResolveFailed(serviceInfo: NsdServiceInfo?, errorCode: Int) = Unit
                         override fun onServiceResolved(info: NsdServiceInfo?) {
+                            if (!running) return
                             info ?: return
                             val host = info.host?.hostAddress ?: return
                             _found.value = (_found.value + FoundPrinter(info.serviceName ?: host, host, info.port))
@@ -47,6 +50,7 @@ class PrinterDiscovery(private val context: Context) {
     }
 
     fun stop() {
+        running = false
         val nsd = manager
         val discovery = listener
         if (nsd != null && discovery != null) runCatching { nsd.stopServiceDiscovery(discovery) }

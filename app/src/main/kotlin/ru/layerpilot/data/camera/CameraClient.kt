@@ -13,12 +13,13 @@ import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.withTimeout
-import ru.layerpilot.data.printer.MqttPrinterClient
+import ru.layerpilot.data.security.PrinterTls
 import java.io.InputStream
 import java.net.InetSocketAddress
 import java.net.Socket
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 import javax.net.ssl.SSLSocket
 
@@ -30,7 +31,8 @@ class CameraClient {
 
     fun frames(host: String, accessCode: String, port: Int = 6000): Flow<ByteArray> = callbackFlow {
         val socketRef = AtomicReference<Socket?>(null)
-        val context = MqttPrinterClient.trustAllContext()
+        val cancelled = AtomicBoolean(false)
+        val context = PrinterTls.sslContext(host, port)
         val worker = Thread({
             var ssl: SSLSocket? = null
             try {
@@ -38,14 +40,22 @@ class CameraClient {
                 raw.soTimeout = 15_000
                 raw.connect(InetSocketAddress(host, port), 10_000)
                 socketRef.set(raw)
+                if (cancelled.get()) {
+                    raw.close()
+                    return@Thread
+                }
                 ssl = context.socketFactory.createSocket(raw, host, port, true) as SSLSocket
                 ssl.soTimeout = 15_000
                 ssl.startHandshake()
                 socketRef.set(ssl)
+                if (cancelled.get()) {
+                    ssl.close()
+                    return@Thread
+                }
                 ssl.outputStream.write(authPacket(accessCode))
                 ssl.outputStream.flush()
                 val input = ssl.inputStream
-                while (!isClosedForSend) {
+                while (!isClosedForSend && !cancelled.get()) {
                     val header = readExact(input, 16) ?: break
                     val size = ByteBuffer.wrap(header, 0, 4).order(ByteOrder.LITTLE_ENDIAN).int
                     if (size <= 4 || size > 20_000_000) break
@@ -59,7 +69,7 @@ class CameraClient {
                 }
                 close()
             } catch (e: Exception) {
-                close(e)
+                if (!cancelled.get()) close(e)
             } finally {
                 runCatching { ssl?.close() }
                 runCatching { socketRef.get()?.close() }
@@ -68,6 +78,7 @@ class CameraClient {
 
         worker.start()
         awaitClose {
+            cancelled.set(true)
             runCatching { socketRef.get()?.close() }
             worker.interrupt()
         }

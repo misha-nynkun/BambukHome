@@ -1,10 +1,6 @@
 package ru.layerpilot.ui
 
 import android.app.Application
-import android.app.Notification
-import android.app.PendingIntent
-import android.content.Intent
-import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
@@ -14,14 +10,10 @@ import android.graphics.Path
 import android.graphics.RadialGradient
 import android.graphics.Shader
 import android.net.Uri
-import android.os.Build
 import android.provider.OpenableColumns
-import androidx.core.app.NotificationManagerCompat
-import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -30,15 +22,13 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import ru.layerpilot.LayerPilotApp
-import ru.layerpilot.MainActivity
-import ru.layerpilot.R
+import ru.layerpilot.data.backup.BackupCodec
 import ru.layerpilot.data.camera.CameraClient
 import ru.layerpilot.data.files.Downloads
 import ru.layerpilot.data.files.FtpException
@@ -49,31 +39,23 @@ import ru.layerpilot.data.model.PrinterModel
 import ru.layerpilot.data.model.PrinterSnapshot
 import ru.layerpilot.data.model.Spool
 import ru.layerpilot.data.model.ThemeMode
-import ru.layerpilot.data.models.SkipPlate
-import ru.layerpilot.data.models.SkipPart
-import ru.layerpilot.data.models.PlatePoint
 import ru.layerpilot.data.models.PlateInspector
+import ru.layerpilot.data.models.PlatePoint
+import ru.layerpilot.data.models.SkipPart
+import ru.layerpilot.data.models.SkipPlate
 import ru.layerpilot.data.printer.ConnectionStatus
 import ru.layerpilot.data.printer.FanKind
-import ru.layerpilot.data.printer.PrintOptions
-import ru.layerpilot.data.printer.PrinterConfig
-import ru.layerpilot.data.printer.PrinterRepository
-import ru.layerpilot.data.printer.FarmRepository
 import ru.layerpilot.data.printer.FarmPrinter
+import ru.layerpilot.data.printer.FarmRepository
+import ru.layerpilot.data.printer.PrintOptions
 import ru.layerpilot.data.settings.AppSettings
 import ru.layerpilot.data.settings.PrinterProfile
-import ru.layerpilot.data.maintenance.HmsCatalog
-import ru.layerpilot.data.backup.BackupCodec
-import ru.layerpilot.widget.WidgetUpdater
-import ru.layerpilot.data.settings.profileList
-import ru.layerpilot.data.settings.deleteProfile
-import ru.layerpilot.data.settings.upsertProfile
 import ru.layerpilot.data.settings.activatedProfile
-import ru.layerpilot.data.settings.SettingsRepository
+import ru.layerpilot.data.settings.deleteProfile
+import ru.layerpilot.data.settings.profileList
+import ru.layerpilot.data.settings.upsertProfile
+import ru.layerpilot.data.security.PrinterTls
 import ru.layerpilot.data.video.DemoTimelapse
-import ru.layerpilot.notifications.PrintMonitorService
-import ru.layerpilot.notifications.PrintNotifications
-import ru.layerpilot.notifications.PrintState
 import java.io.File
 
 data class TransferState(
@@ -91,19 +73,20 @@ data class ClearSummary(
 
 class AppViewModel(application: Application) : AndroidViewModel(application) {
 
-    private val settingsRepo = SettingsRepository(application)
-    private val statsRepo = ru.layerpilot.data.stats.StatsRepository(application)
-    private var statsTicker: Job? = null
-    private val printer = PrinterRepository()
+    private val app: Application = application
+    private val settingsRepo = (application as LayerPilotApp).settingsRepo
+    private val statsRepo = (application as LayerPilotApp).statsRepo
+    private val monitor = (application as LayerPilotApp).printerMonitor
+    private val printer = monitor.printer
     private val farmRepo = FarmRepository()
     private val camera = CameraClient()
 
     val settings: StateFlow<AppSettings> = settingsRepo.settings
     val settingsLoaded: StateFlow<Boolean> = settingsRepo.loaded
-    val snapshot: StateFlow<PrinterSnapshot> = printer.snapshot
+    val snapshot: StateFlow<PrinterSnapshot> = monitor.snapshot
     val stats: StateFlow<ru.layerpilot.data.stats.PrintStats> = statsRepo.stats
     val printEvents: StateFlow<List<ru.layerpilot.data.stats.PrintEvent>> = statsRepo.events
-    val connection: StateFlow<ConnectionStatus> = printer.connection
+    val connection: StateFlow<ConnectionStatus> = monitor.connection
     val farmPrinters: StateFlow<Map<String, FarmPrinter>> = farmRepo.states
     val farmMonitored: StateFlow<Int> = farmRepo.monitored
 
@@ -125,195 +108,6 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private val _skipLoading = MutableStateFlow(false)
     val skipLoading: StateFlow<Boolean> = _skipLoading.asStateFlow()
 
-    private var lastConnectionKey = "none"
-    private var jobStartedAt = 0L
-    private var jobStartName = ""
-    private var liveServiceRunning = false
-    private val app: Application get() = getApplication()
-
-    init {
-        viewModelScope.launch {
-            settingsRepo.settings.collectLatest { s ->
-                val key = connectionKey(s)
-                if (key != lastConnectionKey) {
-                    lastConnectionKey = key
-                    if (!s.isConfigured) {
-                        printer.disconnect()
-                    } else {
-                        printer.connect(
-                            PrinterConfig(s.host, s.accessCode, s.serial, s.model, s.printerName),
-                            demoMode = s.demoMode,
-                            demoWithAms = s.demoAms,
-                        )
-                    }
-                }
-            }
-        }
-        viewModelScope.launch { observeEvents() }
-    }
-
-    private suspend fun observeEvents() {
-        var previous: PrinterSnapshot? = null
-        printer.snapshot.collect { now ->
-            val before = previous
-            previous = now
-            if (before == null) return@collect
-            runCatching { WidgetUpdater.save(app, now, settings.value) }
-            if (now.phase == PrintPhase.PRINTING && before.phase != PrintPhase.PRINTING) {
-                jobStartedAt = System.currentTimeMillis()
-                jobStartName = now.jobName
-            }
-            if (jobStartedAt > 0 && (now.phase == PrintPhase.FINISHED || now.phase == PrintPhase.FAILED) &&
-                before.phase != now.phase
-            ) {
-                val end = System.currentTimeMillis()
-                val minutes = ((end - jobStartedAt) / 60_000L).toInt().coerceAtLeast(1)
-                val energy = minutes / 60f * 0.08f
-                statsRepo.addEvent(
-                    ru.layerpilot.data.stats.PrintEvent(
-                        id = end,
-                        name = jobStartName.ifBlank { "Модель" },
-                        printer = settings.value.printerName,
-                        startedAt = jobStartedAt,
-                        finishedAt = end,
-                        minutes = minutes,
-                        success = now.phase == PrintPhase.FINISHED,
-                        energyKwh = energy,
-                        cost = energy * settings.value.energyPricePerKwh,
-                        filamentGrams = 0f,
-                    ),
-                )
-                jobStartedAt = 0L
-                jobStartName = ""
-            }
-
-            if (now.phase == PrintPhase.PRINTING) {
-                if (statsTicker == null) {
-                    statsTicker = viewModelScope.launch {
-                        while (true) {
-                            delay(60_000)
-                            statsRepo.addMinute()
-                        }
-                    }
-                }
-            } else {
-                statsTicker?.cancel()
-                statsTicker = null
-            }
-            if (now.phase == PrintPhase.FINISHED && before.phase != PrintPhase.FINISHED) {
-                statsRepo.finish(now.jobName)
-            }
-
-            val s = settings.value
-            val liveEnabled = s.notifications && s.liveNotification
-            val liveActive = now.phase == PrintPhase.PRINTING ||
-                now.phase == PrintPhase.PAUSED || now.phase == PrintPhase.PREPARE
-            if (liveEnabled && liveActive && PrintNotifications.allowed(app)) {
-                if (!liveServiceRunning) {
-                    PrintMonitorService.start(app)
-                    liveServiceRunning = true
-                }
-                PrintState.set(now, s.printerName)
-            } else if (liveServiceRunning) {
-                PrintState.clear()
-                PrintMonitorService.stop(app)
-                liveServiceRunning = false
-            }
-
-            if (!s.notifications) return@collect
-            when {
-                now.phase == PrintPhase.FINISHED && before.phase != PrintPhase.FINISHED && s.notifyFinish ->
-                    notify("Печать завершена", "«${now.jobName.ifBlank { "Модель" }}» готова. Заберите со стола.")
-                now.phase == PrintPhase.PAUSED && before.phase != PrintPhase.PAUSED && s.notifyPause &&
-                    !liveEnabled ->
-                    notify("Печать на паузе", now.stageLabel.ifBlank { now.jobName.ifBlank { "Принтер ждёт" } }, silent = true)
-                else -> {
-                    val activePrint = now.phase == ru.layerpilot.data.model.PrintPhase.PRINTING ||
-                        now.phase == ru.layerpilot.data.model.PrintPhase.PAUSED
-                    val fresh = now.errors.filter { e ->
-                        val filamentSensor = e.code.startsWith("07FF-2000-0002") ||
-                            e.code.startsWith("07FF-7000-0002")
-                        before.errors.none { it.code == e.code } &&
-                            (activePrint || !filamentSensor)
-                    }
-                    if (fresh.isNotEmpty() && s.notifyError) {
-                        val info = HmsCatalog.explain(fresh.last().code)
-                        notify(
-                            "Ошибка: ${info.title}",
-                            "${info.cause} ${info.actions.firstOrNull().orEmpty()}",
-                            actions = true,
-                        )
-                    }
-                }
-            }
-        }
-    }
-
-    private fun notify(title: String, text: String, silent: Boolean = false, actions: Boolean = false) {
-        if (Build.VERSION.SDK_INT >= 33 &&
-            ContextCompat.checkSelfPermission(app, android.Manifest.permission.POST_NOTIFICATIONS) !=
-            PackageManager.PERMISSION_GRANTED
-        ) return
-        val s = settings.value
-        val intent = Intent(app, MainActivity::class.java)
-        val pending = PendingIntent.getActivity(
-            app, 0, intent,
-            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
-        )
-        val channel = if (silent) LayerPilotApp.CHANNEL_PROGRESS else LayerPilotApp.CHANNEL_PRINTER
-        val builder = Notification.Builder(app, channel)
-            .setSmallIcon(R.drawable.ic_stat_layerpilot)
-            .setContentTitle(title)
-            .setContentText(text)
-            .setStyle(Notification.BigTextStyle().bigText(text))
-            .setContentIntent(pending)
-            .setAutoCancel(true)
-            .setGroup("bambu_${s.serial.ifBlank { s.host }}")
-            .setTimeoutAfter(3_600_000L)
-        if (actions && s.host.isNotBlank() && s.serial.isNotBlank()) {
-            builder.addAction(Notification.Action.Builder(
-                android.graphics.drawable.Icon.createWithResource(app, R.drawable.ic_stat_layerpilot),
-                "Пауза",
-                actionIntent("pause", s),
-            ).build())
-            builder.addAction(Notification.Action.Builder(
-                android.graphics.drawable.Icon.createWithResource(app, R.drawable.ic_stat_layerpilot),
-                "Продолжить",
-                actionIntent("resume", s),
-            ).build())
-            builder.addAction(Notification.Action.Builder(
-                android.graphics.drawable.Icon.createWithResource(app, R.drawable.ic_stat_layerpilot),
-                "Стоп",
-                actionIntent("stop", s),
-            ).build())
-        }
-        val notification = builder.build()
-        val id = when {
-            title.startsWith("Печать завершена") -> 7101
-            title.startsWith("Печать на паузе") -> 7102
-            title.startsWith("Ошибка") -> 7103
-            else -> 7104
-        }
-        runCatching {
-            // Новое событие того же типа заменяет старое, а не копится в шторке.
-            NotificationManagerCompat.from(app).notify(id, notification)
-        }
-    }
-
-    private fun actionIntent(action: String, s: AppSettings): PendingIntent {
-        val intent = Intent(app, ru.layerpilot.notifications.PrinterActionReceiver::class.java).apply {
-            putExtra(ru.layerpilot.notifications.PrinterActionReceiver.EXTRA_ACTION, action)
-            putExtra(ru.layerpilot.notifications.PrinterActionReceiver.EXTRA_HOST, s.host)
-            putExtra(ru.layerpilot.notifications.PrinterActionReceiver.EXTRA_CODE, s.accessCode)
-            putExtra(ru.layerpilot.notifications.PrinterActionReceiver.EXTRA_SERIAL, s.serial)
-            putExtra(ru.layerpilot.notifications.PrinterActionReceiver.EXTRA_MODEL, s.model.name)
-        }
-        return PendingIntent.getBroadcast(
-            app, action.hashCode(), intent,
-            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
-        )
-    }
-
     fun message(text: String) {
         _messages.tryEmit(text)
     }
@@ -328,9 +122,13 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         name: String,
         demo: Boolean = false,
     ) {
+        val cleanHost = host.trim().removePrefix("http://").removePrefix("https://").trimEnd('/')
+        // Явное сохранение подключения — способ пользователя сбросить TOFU-пин
+        // после смены сертификата принтера.
+        if (!demo) PrinterTls.forget(cleanHost)
         settingsRepo.update {
             it.copy(
-                host = host.trim().removePrefix("http://").removePrefix("https://").trimEnd('/'),
+                host = cleanHost,
                 accessCode = code.trim(),
                 serial = serial.trim(),
                 model = model,
@@ -347,11 +145,15 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun savePrinterProfile(profile: PrinterProfile, activate: Boolean = true) {
         val current = settings.value
-        val exists = current.profileList().any { it.id == profile.id }
-        if (!exists && current.profileList().size >= MAX_PRINTER_PROFILES) {
+        val profiles = current.profileList()
+        val exists = profiles.any { it.id == profile.id }
+        if (!exists && profiles.size >= MAX_PRINTER_PROFILES) {
             message("Лимит $MAX_PRINTER_PROFILES принтеров. Удалите лишние профили.")
             return
         }
+        // При редактировании профиля сбрасываем доверие к старому сертификату.
+        profiles.firstOrNull { it.id == profile.id }?.host?.let(PrinterTls::forget)
+        PrinterTls.forget(profile.host)
         settingsRepo.update { value ->
             val next = value.upsertProfile(profile)
             if (activate) next.activatedProfile(profile.id) else next
@@ -363,6 +165,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun deletePrinterProfile(id: String) {
+        settings.value.profileList().firstOrNull { it.id == id }?.host?.let(PrinterTls::forget)
         settingsRepo.update { it.deleteProfile(id) }
     }
 
@@ -376,11 +179,16 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun updateSettings(block: (AppSettings) -> AppSettings) = settingsRepo.update(block)
 
-    fun exportBackup(password: String): String? =
+    suspend fun exportBackup(password: String): String? = withContext(Dispatchers.Default) {
         runCatching { BackupCodec.export(settings.value, password) }.getOrNull()
+    }
 
-    fun importBackup(text: String, password: String): Boolean {
-        val restored = BackupCodec.import(text, password) ?: return false
+    suspend fun importBackup(text: String, password: String): Boolean {
+        val restored = withContext(Dispatchers.Default) {
+            BackupCodec.import(text, password)
+        } ?: return false
+        // Сертификаты принтеров из другой установки не должны переиспользоваться.
+        PrinterTls.forgetAll()
         settingsRepo.update { restored }
         return true
     }
@@ -487,11 +295,6 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private fun connectionKey(s: AppSettings): String = listOf(
-        s.activePrinterId, s.host, s.accessCode, s.serial, s.model, s.demoMode,
-        if (s.demoMode) s.demoAms else true,
-    ).joinToString("|")
-
     fun clearPrintHistory() = statsRepo.clearEvents()
 
     fun startFarm() = farmRepo.start(settings.value.profileList())
@@ -504,12 +307,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             message("Сначала заполните подключение")
             return
         }
-        lastConnectionKey = connectionKey(s)
-        printer.connect(
-            PrinterConfig(s.host, s.accessCode, s.serial, s.model, s.printerName),
-            s.demoMode,
-            s.demoAms,
-        )
+        monitor.reconnect()
     }
 
     // ------------------------------------------------------------ команды
@@ -532,6 +330,20 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun setBedTemp(temp: Int) = command(printer.setBedTemp(temp), "Стол: $temp°")
     fun setFan(kind: FanKind, percent: Int) = command(printer.setFan(kind, percent), "${kind.label}: $percent%")
     fun home() = command(printer.home(), "Парковка")
+
+    /** Полная калибровка: стол, вибрации, шум моторов и лидар (для X1). */
+    fun calibrateAll() {
+        val state = snapshot.value
+        if (state.phase in listOf(PrintPhase.PRINTING, PrintPhase.PAUSED, PrintPhase.PREPARE)) {
+            message("Сначала дождитесь окончания печати")
+            return
+        }
+        val model = settings.value.model
+        val lidar = model == PrinterModel.X1 || model == PrinterModel.X1C || model == PrinterModel.X1E
+        // Статус калибровки принтер пришлёт сам; отдельный push_all только
+        // перебил бы сообщение «Полная калибровка запущена».
+        command(printer.calibrateAll(lidar), "Полная калибровка запущена")
+    }
     fun move(axis: String, mm: Int) = command(printer.move(axis, mm), "$axis$mm мм")
     fun extrude(mm: Int) = command(printer.extrude(mm), if (mm >= 0) "Выдавлено $mm мм" else "Втянуто ${-mm} мм")
     fun clearError() = command(printer.clearPrintError(), "Ошибка сброшена")
@@ -857,9 +669,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         return SkipPlate(parts, 256f, 256f)
     }
 
-    fun requestSkipObjects(ids: List<Int>) {
-        if (ids.isEmpty()) return
-        command(printer.skipObjects(ids), "Пропуск: ${ids.size} дет.")
+    fun requestSkipObjects(ids: List<Int>): Boolean {
+        if (ids.isEmpty()) return false
+        val ok = printer.skipObjects(ids)
+        command(ok, if (ok) "Пропуск: ${ids.size} дет." else null)
+        return ok
     }
 
     // ------------------------------------------------------------ камера
@@ -908,10 +722,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     override fun onCleared() {
         super.onCleared()
-        statsTicker?.cancel()
-        PrintState.clear()
-        PrintMonitorService.stop(app)
-        printer.disconnect()
+        farmRepo.close()
+        // printerMonitor, settingsRepo и statsRepo принадлежат Application:
+        // связь с принтером и уведомления должны пережить уничтожение Activity.
     }
 
     // ------------------------------------------------------------ демо-данные

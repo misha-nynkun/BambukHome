@@ -565,9 +565,22 @@ object PlateInspector {
         )
         for (name in names) {
             val entry = zip.getEntry(name) ?: continue
-            return runCatching { zip.getInputStream(entry).use { it.readBytes() } }.getOrNull()
+            return runCatching {
+                zip.getInputStream(entry).use { readLimited(it, 8 * 1024 * 1024) }
+            }.getOrNull()
         }
         return null
+    }
+
+    private fun readLimited(input: java.io.InputStream, limit: Int): ByteArray {
+        val out = java.io.ByteArrayOutputStream(minOf(limit, 256 * 1024))
+        val buffer = ByteArray(32 * 1024)
+        while (out.size() < limit) {
+            val read = input.read(buffer, 0, minOf(buffer.size, limit - out.size()))
+            if (read < 0) break
+            out.write(buffer, 0, read)
+        }
+        return out.toByteArray()
     }
 
     private fun gridBox(index: Int, bedWidth: Float, bedHeight: Float): List<PlatePoint> {

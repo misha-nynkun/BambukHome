@@ -20,16 +20,21 @@ object BackupCodec {
     private const val PREFIX = "BAMBUK1:"
     private const val ITERATIONS = 120_000
     private const val KEY_BITS = 256
+    /** Ограничение защищает от OOM при импорте подменённого файла. */
+    const val MAX_TEXT_CHARS = 4 * 1024 * 1024
+    private const val MAX_RAW_BYTES = 3 * 1024 * 1024
 
     fun export(settings: AppSettings, password: String): String {
+        require(password.length in 6..64) { "Пароль должен быть от 6 до 64 символов" }
         val json = toJson(settings).toString()
         return PREFIX + Base64.encodeToString(encrypt(json, password), Base64.NO_WRAP)
     }
 
     fun import(text: String, password: String): AppSettings? = runCatching {
         val clean = text.trim()
-        if (!clean.startsWith(PREFIX)) return null
+        if (clean.length > MAX_TEXT_CHARS || !clean.startsWith(PREFIX)) return null
         val raw = Base64.decode(clean.removePrefix(PREFIX), Base64.NO_WRAP)
+        if (raw.size !in 29..MAX_RAW_BYTES) return null
         val json = decrypt(raw, password)
         fromJson(JSONObject(json))
     }.getOrNull()
@@ -55,9 +60,13 @@ object BackupCodec {
 
     private fun key(password: String, salt: ByteArray): SecretKeySpec {
         val spec = PBEKeySpec(password.toCharArray(), salt, ITERATIONS, KEY_BITS)
-        val bytes = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")
-            .generateSecret(spec).encoded
-        return SecretKeySpec(bytes, "AES")
+        return try {
+            val bytes = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")
+                .generateSecret(spec).encoded
+            SecretKeySpec(bytes, "AES")
+        } finally {
+            spec.clearPassword()
+        }
     }
 
     private fun toJson(s: AppSettings): JSONObject = JSONObject().apply {
@@ -71,7 +80,10 @@ object BackupCodec {
         put("fontMode", s.fontMode); put("customFontPath", s.customFontPath)
         put("customFontName", s.customFontName); put("language", s.language)
         put("liveNotification", s.liveNotification); put("dashboardLive", s.dashboardLive)
+        put("backgroundMonitoring", s.backgroundMonitoring)
         put("printProfile", s.printProfile); put("waveAnimation", s.waveAnimation)
+        put("gaugeWavy", s.gaugeWavy); put("gaugeAmplitude", s.gaugeAmplitude)
+        put("gaugeSpeed", s.gaugeSpeed); put("gaugeThickness", s.gaugeThickness)
         put("notifications", s.notifications); put("notifyFinish", s.notifyFinish)
         put("notifyPause", s.notifyPause); put("notifyError", s.notifyError)
         put("cameraAutoLight", s.cameraAutoLight); put("keepScreenOn", s.keepScreenOn)
@@ -96,22 +108,33 @@ object BackupCodec {
     }
 
     private fun fromJson(o: JSONObject): AppSettings = AppSettings(
-        host = o.optString("host", ""), accessCode = o.optString("accessCode", ""),
-        serial = o.optString("serial", ""), model = PrinterModel.fromName(o.optString("model")),
-        printerName = o.optString("printerName", "Bambu P1S"),
+        host = o.optString("host", "").take(255),
+        accessCode = o.optString("accessCode", "").take(64),
+        serial = o.optString("serial", "").take(64),
+        model = PrinterModel.fromName(o.optString("model")),
+        printerName = o.optString("printerName", "Bambu P1S").take(120),
         demoMode = o.optBoolean("demoMode", false), demoAms = o.optBoolean("demoAms", true),
         dynamicColor = o.optBoolean("dynamicColor", false), amoled = o.optBoolean("amoled", true),
-        themeMode = runCatching { ThemeMode.valueOf(o.optString("themeMode")) }.getOrDefault(ThemeMode.SYSTEM),
-        accentMode = o.optString("accentMode", "BRAND"), accentHue = o.optInt("accentHue", 130),
-        uiScale = o.optDouble("uiScale", 1.0).toFloat(),
-        waveThickness = o.optDouble("waveThickness", 1.0).toFloat(),
-        waveAmplitude = o.optDouble("waveAmplitude", 1.0).toFloat(),
-        fontMode = o.optString("fontMode", "SYSTEM"), customFontPath = o.optString("customFontPath", ""),
-        customFontName = o.optString("customFontName", ""), language = o.optString("language", ""),
+        themeMode = runCatching { ThemeMode.valueOf(o.optString("themeMode")) }
+            .getOrDefault(ThemeMode.SYSTEM),
+        accentMode = o.optString("accentMode", "BRAND").take(8),
+        accentHue = o.optInt("accentHue", 130).coerceIn(0, 360),
+        uiScale = o.optDouble("uiScale", 1.0).toFloat().coerceIn(0.8f, 1.35f),
+        waveThickness = o.optDouble("waveThickness", 1.0).toFloat().coerceIn(0.6f, 1.6f),
+        waveAmplitude = o.optDouble("waveAmplitude", 1.0).toFloat().coerceIn(0f, 1.8f),
+        fontMode = o.optString("fontMode", "SYSTEM").take(8),
+        customFontPath = o.optString("customFontPath", ""),
+        customFontName = o.optString("customFontName", "").take(120),
+        language = o.optString("language", "").take(8),
         liveNotification = o.optBoolean("liveNotification", true),
         dashboardLive = o.optBoolean("dashboardLive", true),
-        printProfile = o.optString("printProfile", "standard"),
+        backgroundMonitoring = o.optBoolean("backgroundMonitoring", true),
+        printProfile = o.optString("printProfile", "standard").take(64),
         waveAnimation = o.optBoolean("waveAnimation", true),
+        gaugeWavy = o.optBoolean("gaugeWavy", true),
+        gaugeAmplitude = o.optInt("gaugeAmplitude", 1).coerceIn(0, 2),
+        gaugeSpeed = o.optInt("gaugeSpeed", 1).coerceIn(0, 2),
+        gaugeThickness = o.optInt("gaugeThickness", 1).coerceIn(0, 2),
         notifications = o.optBoolean("notifications", true),
         notifyFinish = o.optBoolean("notifyFinish", true),
         notifyPause = o.optBoolean("notifyPause", true),
@@ -122,26 +145,28 @@ object BackupCodec {
         bedLevelingDefault = o.optBoolean("bedLevelingDefault", true),
         flowCaliDefault = o.optBoolean("flowCaliDefault", false),
         vibrationCaliDefault = o.optBoolean("vibrationCaliDefault", false),
-        uploadFolder = o.optString("uploadFolder", "/cache"), ftpPort = o.optInt("ftpPort", 990),
+        uploadFolder = o.optString("uploadFolder", "/cache"),
+        ftpPort = o.optInt("ftpPort", 990).coerceIn(1, 65535),
         printersJson = o.optString("printersJson", ""),
-        activePrinterId = o.optString("activePrinterId", ""),
-        dashboardOrder = o.optString("dashboardOrder", ""),
-        dashboardHidden = o.optString("dashboardHidden", ""),
-        energyPricePerKwh = o.optDouble("energyPricePerKwh", 0.0).toFloat(),
+        activePrinterId = o.optString("activePrinterId", "").take(64),
+        dashboardOrder = o.optString("dashboardOrder", "").take(2000),
+        dashboardHidden = o.optString("dashboardHidden", "").take(2000),
+        energyPricePerKwh = o.optDouble("energyPricePerKwh", 0.0).toFloat().coerceAtLeast(0f),
         biometricLock = o.optBoolean("biometricLock", false),
         hideCameraInRecents = o.optBoolean("hideCameraInRecents", true),
         spaghettiDetection = o.optBoolean("spaghettiDetection", false),
         showFarmQuickAction = o.optBoolean("showFarmQuickAction", false),
         clawdEnabled = o.optBoolean("clawdEnabled", false),
-        clawdName = o.optString("clawdName", "Clawd"),
-        clawdOwnerName = o.optString("clawdOwnerName", ""),
-        clawdSize = o.optInt("clawdSize", 1), clawdColor = o.optInt("clawdColor", 0),
+        clawdName = o.optString("clawdName", "Clawd").take(40),
+        clawdOwnerName = o.optString("clawdOwnerName", "").take(40),
+        clawdSize = o.optInt("clawdSize", 1).coerceIn(0, 2),
+        clawdColor = o.optInt("clawdColor", 0).coerceIn(0, 15),
         clawdWander = o.optBoolean("clawdWander", true),
         clawdPhrases = o.optBoolean("clawdPhrases", true),
-        clawdSleepMin = o.optInt("clawdSleepMin", 3),
+        clawdSleepMin = o.optInt("clawdSleepMin", 3).coerceIn(1, 60),
         clawdEat = o.optBoolean("clawdEat", true), clawdPoop = o.optBoolean("clawdPoop", true),
         clawdShake = o.optBoolean("clawdShake", true), clawdHaptics = o.optBoolean("clawdHaptics", true),
-        clawdBrain = o.optBoolean("clawdBrain", true), clawdAbout = o.optString("clawdAbout", ""),
+        clawdBrain = o.optBoolean("clawdBrain", true), clawdAbout = o.optString("clawdAbout", "").take(500),
         clawdDance = o.optBoolean("clawdDance", true),
         clawdReduceMotion = o.optBoolean("clawdReduceMotion", false),
         clawdQuiet = o.optBoolean("clawdQuiet", true),

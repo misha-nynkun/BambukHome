@@ -6,7 +6,6 @@ import ru.layerpilot.data.settings.dashboardSections
 import ru.layerpilot.data.settings.encodeDashboardHidden
 import ru.layerpilot.data.settings.encodeDashboardOrder
 import ru.layerpilot.data.settings.profileList
-import ru.layerpilot.data.settings.currentProfileId
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
@@ -67,6 +66,8 @@ import ru.layerpilot.ui.locale.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -77,17 +78,21 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.isActive
+import kotlinx.coroutines.withContext
 import ru.layerpilot.data.model.PrintPhase
 import ru.layerpilot.data.model.PrinterSnapshot
 import ru.layerpilot.data.model.Spool
@@ -116,7 +121,10 @@ fun DashboardScreen(
     onFarm: () -> Unit = {},
 ) {
     val settings by vm.settings.collectAsStateWithLifecycle()
-    val state by vm.snapshot.collectAsStateWithLifecycle()
+    // Не разворачиваем snapshot в состояние на весь экран: каждая карточка
+    // читает его сама, поэтому обновление прогресса не перерисовывает камеру,
+    // списки и остальные секции.
+    val snapshot = vm.snapshot.collectAsStateWithLifecycle()
     val connection by vm.connection.collectAsStateWithLifecycle()
     val transfer by vm.transfer.collectAsStateWithLifecycle()
     val online = connection is ConnectionStatus.Connected
@@ -124,29 +132,25 @@ fun DashboardScreen(
     val profiles = remember(settings.printersJson, settings.host, settings.activePrinterId) {
         settings.profileList()
     }
-    val activeProfileId = settings.currentProfileId()
+    val activeProfileId = settings.activePrinterId.ifBlank { profiles.firstOrNull()?.id.orEmpty() }
 
     var showStop by remember { mutableStateOf(false) }
+    var showPause by remember { mutableStateOf(false) }
     var showSpeed by remember { mutableStateOf(false) }
     var showLayout by remember { mutableStateOf(false) }
     val hiddenSections = remember(settings.dashboardHidden) { settings.dashboardHiddenSections() }
     val sections = remember(settings.dashboardOrder) { settings.dashboardSections() }
-    var jpeg by remember { mutableStateOf<ByteArray?>(null) }
-    var live by remember(settings.dashboardLive) { mutableStateOf(settings.dashboardLive) }
+    val hasErrors by remember(snapshot) {
+        derivedStateOf {
+            val s = snapshot.value
+            s.errors.isNotEmpty() || s.printError != 0
+        }
+    }
     var pullRefreshing by remember { mutableStateOf(false) }
     val pullScope = rememberCoroutineScope()
 
     val cameraAvailable = (settings.demoMode || settings.model.hasCamera) &&
         "camera" !in hiddenSections
-
-    LaunchedEffect(online, cameraAvailable, settings.host, live) {
-        if (!cameraAvailable || !online || !live) return@LaunchedEffect
-        while (isActive) {
-            val shot = vm.cameraSnapshot()
-            if (shot != null) jpeg = shot
-            delay(6_000)
-        }
-    }
 
     PullToRefreshBox(
         isRefreshing = pullRefreshing,
@@ -290,103 +294,36 @@ fun DashboardScreen(
         sections.forEach { section ->
             if (section.id in hiddenSections) return@forEach
             if (section == DashboardSection.CAMERA && !cameraAvailable) return@forEach
-            if (section == DashboardSection.ERRORS &&
-                state.errors.isEmpty() && state.printError == 0
-            ) return@forEach
+            if (section == DashboardSection.ERRORS && !hasErrors) return@forEach
             if (rendered > 0) Spacer(Modifier.height(14.dp))
             when (section) {
                 DashboardSection.HERO -> HeroCard(
-                    state = state,
+                    snapshot = snapshot,
                     online = online,
                     demo = demo,
-                    animated = settings.waveAnimation,
+                    gaugeWavy = settings.gaugeWavy,
+                    gaugeAmplitude = settings.gaugeAmplitude,
+                    gaugeSpeed = settings.gaugeSpeed,
+                    gaugeThickness = settings.gaugeThickness,
                     onOpenControl = onControl,
                 )
-                DashboardSection.QUICK -> Row(
-                    Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    QuickAction(
-                        icon = if (state.phase == PrintPhase.PRINTING) Icons.Rounded.Pause
-                        else Icons.Rounded.PlayArrow,
-                        label = if (state.phase == PrintPhase.PRINTING) "Пауза" else "Продолжить",
-                        enabled = state.phase == PrintPhase.PRINTING || state.phase == PrintPhase.PAUSED,
-                        onClick = { if (state.phase == PrintPhase.PRINTING) vm.pause() else vm.resume() },
-                        modifier = Modifier.weight(1f),
-                        container = MaterialTheme.colorScheme.primaryContainer,
-                        accent = MaterialTheme.colorScheme.onPrimaryContainer,
-                    )
-                    QuickAction(
-                        icon = Icons.Rounded.Stop,
-                        label = "Стоп",
-                        enabled = state.phase in listOf(PrintPhase.PRINTING, PrintPhase.PAUSED, PrintPhase.PREPARE),
-                        accent = MaterialTheme.colorScheme.onErrorContainer,
-                        container = MaterialTheme.colorScheme.errorContainer,
-                        onClick = { showStop = true },
-                        modifier = Modifier.weight(1f),
-                    )
-                    QuickAction(
-                        icon = if (state.lightOn == true) Icons.Rounded.Lightbulb
-                        else Icons.Outlined.Lightbulb,
-                        label = if (state.lightOn == true) "Свет вкл" else "Свет",
-                        enabled = state.lightOn != null || state.phase != PrintPhase.OFFLINE,
-                        accent = MaterialTheme.colorScheme.onTertiaryContainer,
-                        container = MaterialTheme.colorScheme.tertiaryContainer,
-                        onClick = { vm.setLight(state.lightOn != true) },
-                        modifier = Modifier.weight(1f),
-                    )
-                    QuickAction(
-                        icon = Icons.Rounded.Speed,
-                        label = state.speedName,
-                        enabled = online,
-                        accent = MaterialTheme.colorScheme.onSecondaryContainer,
-                        container = MaterialTheme.colorScheme.secondaryContainer,
-                        onClick = { showSpeed = true },
-                        modifier = Modifier.weight(1f),
-                    )
-                }
-                DashboardSection.TEMPS -> Row(
-                    Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    TempCard(
-                        label = "Сопло",
-                        current = state.nozzle,
-                        target = state.nozzleTarget,
-                        accent = MaterialTheme.colorScheme.tertiary,
-                        modifier = Modifier.weight(1f),
-                    )
-                    TempCard(
-                        label = "Стол",
-                        current = state.bed,
-                        target = state.bedTarget,
-                        accent = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.weight(1f),
-                    )
-                    if (settings.model.hasChamber && (state.chamber ?: 0f) > 0f) {
-                        val chamber = state.chamber
-                        Box(Modifier.weight(1f)) {
-                            TempCard(
-                                label = "Камера",
-                                current = chamber ?: 0f,
-                                target = null,
-                                accent = MaterialTheme.colorScheme.secondary,
-                                unavailable = chamber == null,
-                            )
-                        }
-                    }
-                }
-                DashboardSection.AMS -> AmsStrip(state = state, onOpen = onAms)
-                DashboardSection.ERRORS -> ErrorCard(state = state, onClear = { vm.clearError() })
-                DashboardSection.CAMERA -> CameraCard(
-                    jpeg = jpeg,
-                    state = state,
-                    live = live,
+                DashboardSection.QUICK -> QuickActionsRow(
+                    vm = vm,
+                    state = snapshot,
+                    online = online,
+                    onPause = { showPause = true },
+                    onStop = { showStop = true },
+                    onSpeed = { showSpeed = true },
+                )
+                DashboardSection.TEMPS -> TempsRow(
+                    state = snapshot,
+                    showChamber = settings.model.hasChamber,
+                )
+                DashboardSection.AMS -> AmsStrip(snapshot = snapshot, onOpen = onAms)
+                DashboardSection.ERRORS -> ErrorCard(snapshot = snapshot, onClear = { vm.clearError() })
+                DashboardSection.CAMERA -> DashboardCameraSection(
+                    vm = vm,
                     onOpen = onCamera,
-                    onToggleLive = {
-                        live = !live
-                        vm.updateSettings { it.copy(dashboardLive = live) }
-                    },
                 )
                 DashboardSection.ACTIONS -> OfflineActionsRow(
                     onFiles = onFiles,
@@ -401,7 +338,9 @@ fun DashboardScreen(
             ru.layerpilot.ui.components.ProgressOverlay(it)
         }
 
-        Spacer(Modifier.height(100.dp))
+        // Нижняя панель теперь занимает место в Scaffold, поэтому большой
+        // «пустой» отступ в конце больше не нужен.
+        Spacer(Modifier.height(24.dp))
     }
     }
 
@@ -417,6 +356,26 @@ fun DashboardScreen(
                 }
             },
             dismissButton = { TextButton(onClick = { showStop = false }) { Text("Отмена") } },
+        )
+    }
+
+    if (showPause) {
+        AlertDialog(
+            onDismissRequest = { showPause = false },
+            icon = { Icon(Icons.Rounded.Pause, null) },
+            title = { Text("Поставить печать на паузу?") },
+            text = {
+                Text(
+                    "Печать приостановится. Прогресс и модель сохранятся — продолжить можно " +
+                        "кнопкой «Продолжить». Не оставляйте принтер без присмотра надолго.",
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = { showPause = false; vm.pause() }) {
+                    Text("Пауза")
+                }
+            },
+            dismissButton = { TextButton(onClick = { showPause = false }) { Text("Отмена") } },
         )
     }
 
@@ -437,7 +396,7 @@ fun DashboardScreen(
                     val pct = PrinterSnapshot.SPEED_PERCENT[level] ?: 100
                     Surface(
                         onClick = { vm.setSpeed(level); showSpeed = false },
-                        color = if (level == state.speedLevel) MaterialTheme.colorScheme.primaryContainer
+                        color = if (level == snapshot.value.speedLevel) MaterialTheme.colorScheme.primaryContainer
                         else Color.Transparent,
                         shape = RoundedCornerShape(16.dp),
                         modifier = Modifier.fillMaxWidth(),
@@ -472,19 +431,23 @@ fun DashboardScreen(
 
 @Composable
 private fun HeroCard(
-    state: PrinterSnapshot,
+    snapshot: State<PrinterSnapshot>,
     online: Boolean,
     demo: Boolean,
-    animated: Boolean,
+    gaugeWavy: Boolean,
+    gaugeAmplitude: Int,
+    gaugeSpeed: Int,
+    gaugeThickness: Int,
     onOpenControl: () -> Unit,
 ) {
+    val state = snapshot.value
     val busy = state.phase in listOf(PrintPhase.PRINTING, PrintPhase.PAUSED, PrintPhase.PREPARE)
     Surface(
-        shape = RoundedCornerShape(32.dp),
+        shape = RoundedCornerShape(28.dp),
         color = MaterialTheme.colorScheme.surfaceContainerLow,
         modifier = Modifier.fillMaxWidth(),
     ) {
-        Column(Modifier.padding(20.dp)) {
+        Column(Modifier.padding(18.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 StatusChip(state.phase, demo = demo)
                 Spacer(Modifier.weight(1f))
@@ -506,7 +469,7 @@ private fun HeroCard(
                         when {
                             !online -> "Принтер выключен"
                             busy -> state.jobName.ifBlank { "Печать" }
-                            state.phase == PrintPhase.FINISHED -> state.jobName.ifBlank { "Готово" }
+                            state.phase == PrintPhase.FINISHED -> state.jobName.ifBlank { "Печать завершена" }
                             else -> "Принтер свободен"
                         },
                         style = MaterialTheme.typography.headlineSmall,
@@ -514,19 +477,22 @@ private fun HeroCard(
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    Spacer(Modifier.height(5.dp))
-                    Text(
-                        when {
-                            !online -> "Проверьте питание и Wi-Fi"
-                            busy -> "Слой ${state.layer} из ${state.totalLayers.takeIf { it > 0 } ?: "—"}"
-                            state.phase == PrintPhase.FINISHED -> "Можно забирать со стола"
-                            else -> "Отправьте готовый 3MF из «Файлов»"
-                        },
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Spacer(Modifier.height(14.dp))
+                    val subtitle = when {
+                        !online -> "Проверьте питание и Wi-Fi"
+                        busy -> "Слой ${state.layer} из ${state.totalLayers.takeIf { it > 0 } ?: "—"}"
+                        state.phase == PrintPhase.FINISHED -> "Можно забирать со стола"
+                        else -> null
+                    }
+                    if (subtitle != null) {
+                        Spacer(Modifier.height(5.dp))
+                        Text(
+                            subtitle,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                     if (busy) {
+                        Spacer(Modifier.height(14.dp))
                         StatBlock("Осталось", state.remainingLabel)
                         Spacer(Modifier.height(6.dp))
                         Text(
@@ -539,30 +505,141 @@ private fun HeroCard(
                 Spacer(Modifier.width(8.dp))
                 WaveGauge(
                     progress = state.progress / 100f,
-                    size = 126.dp,
-                    animated = animated && busy,
-                    caption = if (busy) "напечатано" else if (state.phase == PrintPhase.FINISHED) "готово" else "прогресс",
+                    // 126 dp → 116 dp: и круг, и текст внутри уменьшаются на ~8%.
+                    size = 116.dp,
+                    animated = busy,
+                    wavy = gaugeWavy,
+                    amplitudeLevel = gaugeAmplitude,
+                    speedLevel = gaugeSpeed,
+                    thicknessLevel = gaugeThickness,
                 )
             }
-            Spacer(Modifier.height(16.dp))
-            WavyProgress(
-                progress = state.progress / 100f,
-                animated = animated && busy,
-                height = 16.dp,
-            )
             Spacer(Modifier.height(10.dp))
-            Row(Modifier.fillMaxWidth().clickable(onClick = onOpenControl),
-                verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    if (busy) "Слой ${state.layer} / ${state.totalLayers} · ${state.speedName} ${state.speedPercent}%"
-                    else "Управление принтером",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.weight(1f),
-                )
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .clickable(onClick = onOpenControl)
+                    .padding(vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (busy) {
+                    Text(
+                        "Слой ${state.layer} / ${state.totalLayers} · ${state.speedName} ${state.speedPercent}%",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.weight(1f),
+                    )
+                } else {
+                    Spacer(Modifier.weight(1f))
+                }
                 Icon(Icons.Rounded.Tune, null, Modifier.size(16.dp),
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                Text(" Настроить", fontSize = 12.sp, lineHeight = 17.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    tint = MaterialTheme.colorScheme.primary)
+                Text(
+                    "Настроить",
+                    fontSize = 12.sp,
+                    lineHeight = 17.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.padding(start = 5.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun QuickActionsRow(
+    vm: AppViewModel,
+    state: State<PrinterSnapshot>,
+    online: Boolean,
+    onPause: () -> Unit,
+    onStop: () -> Unit,
+    onSpeed: () -> Unit,
+) {
+    val s = state.value
+    Row(
+        Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        QuickAction(
+            icon = if (s.phase == PrintPhase.PRINTING) Icons.Rounded.Pause
+            else Icons.Rounded.PlayArrow,
+            label = if (s.phase == PrintPhase.PRINTING) "Пауза" else "Продолжить",
+            enabled = s.phase == PrintPhase.PRINTING || s.phase == PrintPhase.PAUSED,
+            onClick = {
+                when (s.phase) {
+                    PrintPhase.PRINTING -> onPause()
+                    PrintPhase.PAUSED -> vm.resume()
+                    else -> Unit
+                }
+            },
+            modifier = Modifier.weight(1f),
+            container = MaterialTheme.colorScheme.primaryContainer,
+            accent = MaterialTheme.colorScheme.onPrimaryContainer,
+        )
+        QuickAction(
+            icon = Icons.Rounded.Stop,
+            label = "Стоп",
+            enabled = s.phase in listOf(PrintPhase.PRINTING, PrintPhase.PAUSED, PrintPhase.PREPARE),
+            accent = MaterialTheme.colorScheme.onErrorContainer,
+            container = MaterialTheme.colorScheme.errorContainer,
+            onClick = onStop,
+            modifier = Modifier.weight(1f),
+        )
+        QuickAction(
+            icon = if (s.lightOn == true) Icons.Rounded.Lightbulb
+            else Icons.Outlined.Lightbulb,
+            label = if (s.lightOn == true) "Свет вкл" else "Свет",
+            enabled = s.lightOn != null || s.phase != PrintPhase.OFFLINE,
+            accent = MaterialTheme.colorScheme.onTertiaryContainer,
+            container = MaterialTheme.colorScheme.tertiaryContainer,
+            onClick = { vm.setLight(s.lightOn != true) },
+            modifier = Modifier.weight(1f),
+        )
+        QuickAction(
+            icon = Icons.Rounded.Speed,
+            label = s.speedName,
+            enabled = online,
+            accent = MaterialTheme.colorScheme.onSecondaryContainer,
+            container = MaterialTheme.colorScheme.secondaryContainer,
+            onClick = onSpeed,
+            modifier = Modifier.weight(1f),
+        )
+    }
+}
+
+@Composable
+private fun TempsRow(state: State<PrinterSnapshot>, showChamber: Boolean) {
+    val s = state.value
+    Row(
+        Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        TempCard(
+            label = "Сопло",
+            current = s.nozzle,
+            target = s.nozzleTarget,
+            accent = MaterialTheme.colorScheme.tertiary,
+            modifier = Modifier.weight(1f),
+        )
+        TempCard(
+            label = "Стол",
+            current = s.bed,
+            target = s.bedTarget,
+            accent = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.weight(1f),
+        )
+        if (showChamber && (s.chamber ?: 0f) > 0f) {
+            val chamber = s.chamber
+            Box(Modifier.weight(1f)) {
+                TempCard(
+                    label = "Камера",
+                    current = chamber ?: 0f,
+                    target = null,
+                    accent = MaterialTheme.colorScheme.secondary,
+                    unavailable = chamber == null,
+                )
             }
         }
     }
@@ -640,7 +717,8 @@ private fun TempCard(
 }
 
 @Composable
-private fun AmsStrip(state: PrinterSnapshot, onOpen: () -> Unit) {
+private fun AmsStrip(snapshot: State<PrinterSnapshot>, onOpen: () -> Unit) {
+    val state = snapshot.value
     Surface(
         onClick = onOpen,
         shape = RoundedCornerShape(26.dp),
@@ -654,7 +732,7 @@ private fun AmsStrip(state: PrinterSnapshot, onOpen: () -> Unit) {
                 if (state.hasAms) {
                     val unit = state.amsUnits.firstOrNull()
                     Text(
-                        "влажность ${unit?.humidityLabel ?: "—"} · ${unit?.temp?.toInt() ?: "—"}°",
+                        "${unit?.humiditySummary ?: "влажность —"} · ${unit?.temp?.toInt() ?: "—"}°",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -667,11 +745,12 @@ private fun AmsStrip(state: PrinterSnapshot, onOpen: () -> Unit) {
             }
             Spacer(Modifier.height(12.dp))
             if (state.hasAms) {
+                val used = state.usedFilaments.take(4)
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    state.usedFilaments.take(4).forEach { spool ->
+                    used.forEach { spool ->
                         SpoolTile(spool, active = spool.slot == state.activeSlot, modifier = Modifier.weight(1f))
                     }
-                    repeat(4 - state.usedFilaments.take(4).size) {
+                    repeat(4 - used.size) {
                         EmptySpoolTile(Modifier.weight(1f))
                     }
                 }
@@ -742,7 +821,8 @@ private fun EmptySpoolTile(modifier: Modifier = Modifier) {
 }
 
 @Composable
-private fun ErrorCard(state: PrinterSnapshot, onClear: () -> Unit) {
+private fun ErrorCard(snapshot: State<PrinterSnapshot>, onClear: () -> Unit) {
+    val state = snapshot.value
     Surface(
         shape = RoundedCornerShape(24.dp),
         color = MaterialTheme.colorScheme.errorContainer,
@@ -769,15 +849,64 @@ private fun ErrorCard(state: PrinterSnapshot, onClear: () -> Unit) {
 }
 
 @Composable
+private fun DashboardCameraSection(vm: AppViewModel, onOpen: () -> Unit) {
+    val settings by vm.settings.collectAsStateWithLifecycle()
+    val snapshot = vm.snapshot.collectAsStateWithLifecycle()
+    val connection by vm.connection.collectAsStateWithLifecycle()
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var jpeg by remember { mutableStateOf<ByteArray?>(null) }
+    var live by remember(settings.dashboardLive) { mutableStateOf(settings.dashboardLive) }
+    val available = settings.demoMode || settings.model.hasCamera
+    val online = connection is ConnectionStatus.Connected
+
+    LaunchedEffect(available, online, settings.host, live) {
+        if (!available || !online || !live) return@LaunchedEffect
+        // Снимаем только пока экран реально виден: в фоне камера не должна
+        // держать TLS-сокет и тратить батарею.
+        lifecycleOwner.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            while (true) {
+                val shot = vm.cameraSnapshot()
+                if (shot != null) jpeg = shot
+                delay(6_000)
+            }
+        }
+    }
+
+    var bitmap by remember { mutableStateOf<ImageBitmap?>(null) }
+    LaunchedEffect(jpeg) {
+        val bytes = jpeg
+        bitmap = if (bytes == null) null else withContext(Dispatchers.Default) {
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+        }
+    }
+
+    CameraCard(
+        bitmap = bitmap,
+        state = snapshot,
+        live = live,
+        onOpen = onOpen,
+        onToggleLive = {
+            val next = !live
+            live = next
+            vm.updateSettings { it.copy(dashboardLive = next) }
+        },
+    )
+}
+
+@Composable
 private fun CameraCard(
-    jpeg: ByteArray?,
-    state: PrinterSnapshot,
+    bitmap: ImageBitmap?,
+    state: State<PrinterSnapshot>,
     live: Boolean,
     onOpen: () -> Unit,
     onToggleLive: () -> Unit,
 ) {
-    val bitmap = remember(jpeg) {
-        jpeg?.let { BitmapFactory.decodeByteArray(it, 0, it.size)?.asImageBitmap() }
+    val subtitle by remember(state) {
+        derivedStateOf {
+            val s = state.value
+            if (s.phase == PrintPhase.PRINTING) "${s.progress}% · ${s.remainingLabel}"
+            else "нажмите, чтобы открыть"
+        }
     }
     Surface(
         onClick = onOpen,
@@ -843,8 +972,7 @@ private fun CameraCard(
                     Text("Камера", style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold, color = Color.White)
                     Text(
-                        if (state.phase == PrintPhase.PRINTING) "${state.progress}% · ${state.remainingLabel}"
-                        else "нажмите, чтобы открыть",
+                        subtitle,
                         style = MaterialTheme.typography.bodySmall,
                         color = Color.White.copy(alpha = 0.8f),
                     )

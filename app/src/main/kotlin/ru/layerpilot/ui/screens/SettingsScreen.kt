@@ -10,6 +10,14 @@ import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -39,8 +47,10 @@ import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.FolderOpen
-import androidx.compose.material.icons.rounded.Send
+import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.TextFields
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.Notifications
@@ -49,7 +59,6 @@ import androidx.compose.material.icons.rounded.Print
 import androidx.compose.material.icons.rounded.QrCode
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Wifi
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
@@ -61,11 +70,17 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import ru.layerpilot.ui.locale.Text
 import androidx.compose.material3.TextButton
+import android.graphics.Bitmap
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -98,6 +113,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.ContentScale
 
 @Composable
 fun SettingsScreen(
@@ -113,8 +129,9 @@ fun SettingsScreen(
     val settings by vm.settings.collectAsStateWithLifecycle()
     val connection by vm.connection.collectAsStateWithLifecycle()
     val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
     val official = remember { AppIdentity.isOfficial(ctx) }
-    var showDisconnect by remember { mutableStateOf(false) }
+    var privacyOpen by remember { mutableStateOf(false) }
     val fontLoading by vm.fontLoading.collectAsStateWithLifecycle()
     val fontError by vm.fontError.collectAsStateWithLifecycle()
     var category by remember { mutableStateOf<SettingsCategory?>(null) }
@@ -123,17 +140,6 @@ fun SettingsScreen(
         settings.profileList().size
     }
     BackHandler(enabled = category != null) { category = null }
-
-    if (category == null) {
-        SettingsHome(
-            settings = settings,
-            connection = connection,
-            onBack = onBack,
-            onOpen = { category = it },
-            onPrinters = onPrinters,
-        )
-        return
-    }
 
     val notifPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         vm.updateSettings { it.copy(notifications = granted) }
@@ -144,10 +150,16 @@ fun SettingsScreen(
     }
     val customIconPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
-            if (CustomIconStore.save(ctx, uri) && CustomIconStore.pin(ctx, settings.printerName.ifBlank { "BambukHome" })) {
-                vm.message("Ярлык с иконкой отправлен на рабочий стол")
-            } else {
-                vm.message("Не удалось закрепить ярлык. Проверьте настройки лаунчера.")
+            val label = settings.printerName.ifBlank { "BambukHome" }
+            scope.launch {
+                val ok = withContext(Dispatchers.IO) {
+                    CustomIconStore.save(ctx, uri) && CustomIconStore.pin(ctx, label)
+                }
+                if (ok) customIconVersion++
+                vm.message(
+                    if (ok) "Ярлык с иконкой отправлен на рабочий стол"
+                    else "Не удалось закрепить ярлык. Проверьте настройки лаунчера.",
+                )
             }
         }
     }
@@ -155,7 +167,33 @@ fun SettingsScreen(
         vm.updateSettings { it.copy(liveNotification = granted) }
         if (!granted) vm.message("Уведомления запрещены в системе")
     }
+    val backgroundPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        vm.updateSettings { it.copy(backgroundMonitoring = granted) }
+        if (!granted) vm.message("Без уведомлений фоновая работа недоступна")
+    }
 
+    AnimatedContent(
+        targetState = category,
+        transitionSpec = {
+            if (targetState != null) {
+                (slideInHorizontally(tween(260)) { it } + fadeIn(tween(220))) togetherWith
+                    (slideOutHorizontally(tween(220)) { -it / 4 } + fadeOut(tween(160)))
+            } else {
+                (slideInHorizontally(tween(260)) { -it / 4 } + fadeIn(tween(220))) togetherWith
+                    (slideOutHorizontally(tween(260)) { it } + fadeOut(tween(160)))
+            }
+        },
+        label = "settings-category",
+    ) { current ->
+        if (current == null) {
+            SettingsHome(
+                settings = settings,
+                connection = connection,
+                onBack = onBack,
+                onOpen = { category = it },
+                onPrinters = onPrinters,
+            )
+        } else {
     Column(
         Modifier
             .fillMaxSize()
@@ -163,13 +201,13 @@ fun SettingsScreen(
             .navigationBarsPadding(),
     ) {
         ScreenHeader(
-            title = category?.title ?: "Настройки",
-            subtitle = category?.hint ?: "всё локально",
+            title = current.title,
+            subtitle = current.hint,
             onBack = { category = null },
         )
         Column(Modifier.padding(horizontal = 18.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
 
-            if (category == SettingsCategory.PRINTER) {
+            if (current == SettingsCategory.PRINTER) {
             // ---------------------------------------------------- принтер
             SectionCard(icon = Icons.Rounded.Wifi, title = "Принтер") {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -308,7 +346,7 @@ fun SettingsScreen(
                 }
             }
 
-            if (category == SettingsCategory.APPEARANCE) {
+            if (current == SettingsCategory.APPEARANCE) {
             // ---------------------------------------------------- внешний вид
             SectionCard(icon = Icons.Rounded.Palette, title = "Внешний вид") {
                 Text("Тема", style = MaterialTheme.typography.bodyMedium,
@@ -377,36 +415,30 @@ fun SettingsScreen(
                 }
 
                 Spacer(Modifier.height(14.dp))
-                Text("Форма волны", style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Spacer(Modifier.height(8.dp))
-                ChipFlow {
-                    listOf(0.65f to "Тонкая", 1f to "Обычная", 1.45f to "Толстая").forEach { (value, label) ->
-                        FilterChip(
-                            selected = kotlin.math.abs(settings.waveThickness - value) < 0.01f,
-                            onClick = { vm.setWaveThickness(value) },
-                            label = { Text(label) },
-                        )
-                    }
-                }
-                Spacer(Modifier.height(6.dp))
-                ChipFlow {
-                    listOf(0.25f to "Прямая", 1f to "Волнистая", 1.7f to "Сильная").forEach { (value, label) ->
-                        FilterChip(
-                            selected = kotlin.math.abs(settings.waveAmplitude - value) < 0.01f,
-                            onClick = { vm.setWaveAmplitude(value) },
-                            label = { Text(label) },
-                        )
-                    }
-                }
-                WavePreview()
-
-                Spacer(Modifier.height(4.dp))
                 SwitchRow(
-                    title = "Волновая анимация",
-                    subtitle = "Живой индикатор прогресса",
-                    checked = settings.waveAnimation,
-                    onChange = { v -> vm.updateSettings { it.copy(waveAnimation = v) } },
+                    title = "Волна прогресса",
+                    subtitle = "Волнистый индикатор в кружке печати",
+                    checked = settings.gaugeWavy,
+                    onChange = { v -> vm.updateSettings { it.copy(gaugeWavy = v) } },
+                )
+                Spacer(Modifier.height(6.dp))
+                GaugeSelector(
+                    label = "Высота волны",
+                    options = listOf("Низкая", "Средняя", "Высокая"),
+                    selected = settings.gaugeAmplitude,
+                    onSelect = { v -> vm.updateSettings { it.copy(gaugeAmplitude = v) } },
+                )
+                GaugeSelector(
+                    label = "Скорость волны",
+                    options = listOf("Медленно", "Обычно", "Быстро"),
+                    selected = settings.gaugeSpeed,
+                    onSelect = { v -> vm.updateSettings { it.copy(gaugeSpeed = v) } },
+                )
+                GaugeSelector(
+                    label = "Толщина",
+                    options = listOf("Тонкая", "Обычная", "Толстая"),
+                    selected = settings.gaugeThickness,
+                    onSelect = { v -> vm.updateSettings { it.copy(gaugeThickness = v) } },
                 )
                 SwitchRow(
                     title = "Не гасить экран",
@@ -509,7 +541,7 @@ fun SettingsScreen(
 
             }
 
-            if (category == SettingsCategory.PRINTING) {
+            if (current == SettingsCategory.PRINTING) {
             // ---------------------------------------------------- печать
             SectionCard(icon = Icons.Rounded.Print, title = "Печать по умолчанию") {
                 SwitchRow(
@@ -580,6 +612,23 @@ fun SettingsScreen(
                         }
                     },
                 )
+                SwitchRow(
+                    title = "Работа в фоне",
+                    subtitle = "Держать связь с принтером и присылать события, пока приложение свёрнуто",
+                    checked = settings.backgroundMonitoring,
+                    enabled = settings.notifications,
+                    onChange = { enabled ->
+                        if (enabled && Build.VERSION.SDK_INT >= 33 &&
+                            androidx.core.content.ContextCompat.checkSelfPermission(
+                                ctx, Manifest.permission.POST_NOTIFICATIONS,
+                            ) != android.content.pm.PackageManager.PERMISSION_GRANTED
+                        ) {
+                            backgroundPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+                        } else {
+                            vm.updateSettings { it.copy(backgroundMonitoring = enabled) }
+                        }
+                    },
+                )
                 SwitchRow("Печать завершена", null, settings.notifyFinish,
                     { v -> vm.updateSettings { it.copy(notifyFinish = v) } }, enabled = settings.notifications)
                 SwitchRow("Пауза", null, settings.notifyPause,
@@ -617,7 +666,7 @@ fun SettingsScreen(
 
             }
 
-            if (category == SettingsCategory.CLAWD) {
+            if (current == SettingsCategory.CLAWD) {
                 SectionCard(icon = Icons.Rounded.Pets, title = "Кто такой Clawd") {
                     Text(
                         "Clawd — локальный питомец, который живёт в приложении. Он ходит, спит, " +
@@ -753,7 +802,7 @@ fun SettingsScreen(
                 }
             }
 
-            if (category == SettingsCategory.ICONS) {
+            if (current == SettingsCategory.ICONS) {
                 SectionCard(icon = Icons.Rounded.Pets, title = "Своя иконка") {
                     Text(
                         "Android не позволяет менять иконку приложения на лету. Можно закрепить " +
@@ -778,7 +827,10 @@ fun SettingsScreen(
                         Spacer(Modifier.width(6.dp))
                         Text("Выбрать фото и закрепить")
                     }
-                    val customBitmap = remember(customIconVersion, category) { CustomIconStore.load(ctx) }
+                    var customBitmap by remember { mutableStateOf<Bitmap?>(null) }
+                    LaunchedEffect(customIconVersion, current) {
+                        customBitmap = withContext(Dispatchers.IO) { CustomIconStore.load(ctx) }
+                    }
                     customBitmap?.let { bmp ->
                         Spacer(Modifier.height(10.dp))
                         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -800,19 +852,52 @@ fun SettingsScreen(
                 }
             }
 
-            if (category == SettingsCategory.ABOUT) {
+            if (current == SettingsCategory.ABOUT) {
             // ---------------------------------------------------- о приложении
             SectionCard(icon = Icons.Rounded.Info, title = "О приложении") {
-                InfoRow("Версия", "${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})")
-                InfoRow("Пакет", "ru.layerpilot")
-                InfoRow("Android", "8+ (API 26)")
-                InfoRow("Сборка", if (official) "официальная" else "неофициальная")
-                InfoRow("Связь", "MQTT 8883 · FTPS ${settings.ftpPort} · камера 6000")
-                InfoRow("Ферма", "до 8 принтеров одновременно")
-                InfoRow("Данные", "только на телефоне")
+                // Шапка по центру: иконка приложения, версия, пакет.
+                Column(
+                    Modifier.fillMaxWidth(),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(22.dp),
+                        color = MaterialTheme.colorScheme.primaryContainer,
+                        modifier = Modifier.size(84.dp),
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                painter = painterResource(R.drawable.ic_app_mark),
+                                contentDescription = null,
+                                modifier = Modifier.size(60.dp),
+                                tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(12.dp))
+                    Text(
+                        "BambukHome",
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Text("Версия", style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(
+                        "${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Medium,
+                    )
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        "ru.layerpilot",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
 
                 if (!official) {
-                    Spacer(Modifier.height(10.dp))
+                    Spacer(Modifier.height(12.dp))
                     Surface(
                         shape = RoundedCornerShape(16.dp),
                         color = MaterialTheme.colorScheme.errorContainer,
@@ -828,160 +913,182 @@ fun SettingsScreen(
                     }
                 }
 
-                Spacer(Modifier.height(12.dp))
-                Surface(shape = RoundedCornerShape(18.dp),
-                    color = MaterialTheme.colorScheme.primaryContainer,
-                    modifier = Modifier.fillMaxWidth()) {
-                    Column(Modifier.padding(14.dp)) {
-                        Text("Полностью бесплатно", fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer)
-                        Spacer(Modifier.height(4.dp))
-                        Text(
-                            "Ни подписок и ни рекламы. Управление принтером работает локально: IP, код доступа " +
-                                "и файлы остаются между телефоном и принтером в домашней сети. " +
-                                "Облако, аккаунты и реклама не используются.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer,
-                        )
-                    }
-                }
-
-                Spacer(Modifier.height(14.dp))
-                Surface(
-                    shape = RoundedCornerShape(18.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainer,
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Column(Modifier.padding(14.dp)) {
-                        Text("Что нового в ${BuildConfig.VERSION_NAME}", fontWeight = FontWeight.Bold)
-                        Spacer(Modifier.height(6.dp))
-                        listOf(
-                            "2.0.0 — вторая стабильная версия. Исправлен порядок размеров Clawd, убран нерабочий переключатель гравитации.",
-                            "Стабильные стандартные индикаторы загрузки — без MD3-экспериментов.",
-                            "Удалены разделы «Модели», MakerWorld и стили иконок Plumpy/Fluent.",
-                            "В камере появилось управление столом и головой, а приближённую картинку можно двигать пальцем.",
-                            "Работает скачивание видео из «Файлов» и очистка SD от всего, кроме .gcode.",
-                            "Clawd по нажатию рассказывает новый факт и совет, не повторяясь.",
-                            "Умный свет камеры, резервная копия настроек и автоудаление старых уведомлений.",
-                        ).forEach { line ->
-                            Row(Modifier.padding(vertical = 2.dp)) {
-                                Text("•", color = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.padding(end = 7.dp))
-                                Text(line, style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
-                        }
-                    }
-                }
-
-                Spacer(Modifier.height(14.dp))
-                Text("Telegram-канал", style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.Bold)
-                Spacer(Modifier.height(6.dp))
-                Surface(
-                    onClick = {
-                        runCatching {
-                            ctx.startActivity(
-                                Intent(Intent.ACTION_VIEW, Uri.parse(AppIdentity.TELEGRAM_CHANNEL))
-                            )
-                        }
-                    },
-                    shape = RoundedCornerShape(16.dp),
-                    color = MaterialTheme.colorScheme.primaryContainer,
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Row(Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically) {
-                        Surface(shape = CircleShape,
-                            color = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(36.dp)) {
+                AboutSectionTitle("ПРОЕКТ")
+                AboutLink(
+                    title = "Открытый исходный код",
+                    value = "Лицензия MIT",
+                    subtitle = "Исходный код на GitHub",
+                    url = AppIdentity.GITHUB_REPO,
+                    container = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    content = MaterialTheme.colorScheme.onSurface,
+                    icon = {
+                        Surface(
+                            shape = CircleShape,
+                            color = MaterialTheme.colorScheme.secondaryContainer,
+                            modifier = Modifier.fillMaxSize(),
+                        ) {
                             Box(contentAlignment = Alignment.Center) {
-                                Icon(Icons.Rounded.Send, null, Modifier.size(18.dp),
-                                    tint = MaterialTheme.colorScheme.onPrimary)
+                                Icon(
+                                    painter = painterResource(R.drawable.ic_github),
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp),
+                                    tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                )
                             }
                         }
-                        Spacer(Modifier.width(12.dp))
-                        Column(Modifier.weight(1f)) {
-                            Text("@BambukHome", fontWeight = FontWeight.Bold)
-                            Text("Новости, релизы и обсуждения",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer)
-                        }
-                        Icon(Icons.Rounded.ChevronRight, null, Modifier.size(20.dp),
-                            tint = MaterialTheme.colorScheme.onPrimaryContainer)
-                    }
-                }
+                    },
+                )
 
-                Spacer(Modifier.height(14.dp))
-                Text("Связаться с автором", style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.Bold)
-                Spacer(Modifier.height(6.dp))
-                Surface(
-                    onClick = {
-                        runCatching {
-                            ctx.startActivity(
-                                Intent(Intent.ACTION_VIEW, Uri.parse("https://t.me/mikhail_qqq4"))
-                            )
+                AboutSectionTitle("СВЯЗЬ")
+                AboutLink(
+                    title = "Связаться с автором",
+                    value = "@mikhail_qqq4",
+                    subtitle = "Telegram · идеи, баги, вопросы",
+                    url = AppIdentity.TELEGRAM_AUTHOR,
+                    container = MaterialTheme.colorScheme.primaryContainer,
+                    content = MaterialTheme.colorScheme.onPrimaryContainer,
+                    icon = {
+                        Image(
+                            painter = painterResource(R.drawable.author_photo),
+                            contentDescription = null,
+                            modifier = Modifier.fillMaxSize().clip(CircleShape),
+                            contentScale = ContentScale.Crop,
+                        )
+                    },
+                )
+                AboutLink(
+                    title = "Телеграм-канал",
+                    value = "@BambukHome",
+                    subtitle = "Новости, релизы и обсуждения",
+                    url = AppIdentity.TELEGRAM_CHANNEL,
+                    container = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    content = MaterialTheme.colorScheme.onSurface,
+                    icon = {
+                        Surface(
+                            shape = CircleShape,
+                            color = Color(0xFF0E1510),
+                            modifier = Modifier.fillMaxSize(),
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    painter = painterResource(R.drawable.ic_app_mark),
+                                    contentDescription = null,
+                                    modifier = Modifier.size(28.dp),
+                                    tint = Color(0xFF8FE39A),
+                                )
+                            }
                         }
                     },
-                    shape = RoundedCornerShape(16.dp),
+                )
+                AboutLink(
+                    title = "О теме на 4PDA",
+                    value = "BambukHome",
+                    subtitle = "Обсуждение на форуме 4PDA",
+                    url = AppIdentity.FOURPDA_TOPIC,
+                    container = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    content = MaterialTheme.colorScheme.onSurface,
+                    icon = {
+                        Image(
+                            painter = painterResource(R.drawable.ic_4pda_brand),
+                            contentDescription = null,
+                            modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(10.dp)),
+                            contentScale = ContentScale.Crop,
+                        )
+                    },
+                )
+
+                AboutSectionTitle("ПРИВАТНОСТЬ")
+                Surface(
+                    onClick = { privacyOpen = !privacyOpen },
+                    shape = RoundedCornerShape(18.dp),
                     color = MaterialTheme.colorScheme.surfaceContainerHigh,
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Row(Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically) {
-                        Surface(shape = CircleShape,
-                            color = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(36.dp)) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(Icons.Rounded.Send, null, Modifier.size(18.dp),
-                                    tint = MaterialTheme.colorScheme.onPrimary)
+                    Column(Modifier.padding(16.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                "Политика конфиденциальности",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Icon(
+                                if (privacyOpen) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                                contentDescription = null,
+                                modifier = Modifier.size(20.dp),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        AnimatedVisibility(visible = privacyOpen) {
+                            Column {
+                                Spacer(Modifier.height(8.dp))
+                                aboutPrivacyBullets.forEach { bullet ->
+                                    Row(Modifier.padding(vertical = 3.dp)) {
+                                        Text("•", color = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.padding(end = 8.dp))
+                                        Text(
+                                            bullet,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                }
+                                Spacer(Modifier.height(10.dp))
+                                Text(
+                                    "BambukHome — независимый клиент. Не связан с Bambu Lab; названия моделей " +
+                                        "используются только для совместимости. Протокол неофициальный: после обновления " +
+                                        "прошивки часть команд может измениться.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                Spacer(Modifier.height(6.dp))
+                                Text(
+                                    "${AppIdentity.COPYRIGHT} · " +
+                                        ru.layerpilot.ui.locale.Lang.translate("Лицензия MIT"),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
                             }
                         }
-                        Spacer(Modifier.width(12.dp))
-                        Column(Modifier.weight(1f)) {
-                            Text("@mikhail_qqq4", fontWeight = FontWeight.Bold)
-                            Text("Telegram · идеи, баги, вопросы",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                        Icon(Icons.Rounded.ChevronRight, null, Modifier.size(20.dp),
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
-                Spacer(Modifier.height(8.dp))
-                Text(
-                    "Нашли баг или что-то не работает с вашей моделью принтера — напишите в Telegram. " +
-                        "Приложите модель, версию прошивки и что именно пошло не так: так исправлю быстрее.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
 
-                Spacer(Modifier.height(12.dp))
-                Text(
-                    "${AppIdentity.COPYRIGHT} · ${AppIdentity.TELEGRAM_CHANNEL}",
-                    style = MaterialTheme.typography.bodySmall,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
                 Spacer(Modifier.height(4.dp))
-                Text(
-                    "BambukHome — независимый клиент. Не связан с Bambu Lab; названия моделей " +
-                        "используются только для совместимости. Протокол неофициальный: после обновления " +
-                        "прошивки часть команд может измениться.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Spacer(Modifier.height(6.dp))
-                Text(
-                    "BambukHome Freeware License: личное использование бесплатно; " +
-                        "продажа, ребрендинг и присвоение авторства запрещены.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Spacer(Modifier.height(12.dp))
-                TextButton(onClick = { showDisconnect = true }) {
-                    Text("Сбросить подключение", color = MaterialTheme.colorScheme.error)
+
+                AboutSectionTitle("РЕКЛАМА")
+                Surface(
+                    onClick = {
+                        runCatching {
+                            ctx.startActivity(
+                                Intent(Intent.ACTION_VIEW, Uri.parse(AppIdentity.SHRIMP_REFERRAL)),
+                            )
+                        }
+                    },
+                    shape = RoundedCornerShape(18.dp),
+                    color = MaterialTheme.colorScheme.tertiaryContainer,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text("🦐", fontSize = 26.sp)
+                        Spacer(Modifier.width(10.dp))
+                        Text(
+                            "Подключайся к Invisible Shrimp и верни себе цифровую приватность " +
+                                "и оптимизированную связь!",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onTertiaryContainer,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Icon(
+                            Icons.Rounded.ChevronRight,
+                            null,
+                            Modifier.size(20.dp),
+                            tint = MaterialTheme.colorScheme.onTertiaryContainer,
+                        )
+                    }
                 }
             }
 
@@ -989,22 +1096,9 @@ fun SettingsScreen(
             Spacer(Modifier.height(30.dp))
         }
     }
-
-    if (showDisconnect) {
-        AlertDialog(
-            onDismissRequest = { showDisconnect = false },
-            title = { Text("Удалить данные принтера?") },
-            text = { Text("IP, код доступа и серийный номер будут стёрты с телефона.") },
-            confirmButton = {
-                TextButton(onClick = {
-                    showDisconnect = false
-                    vm.saveConnection("", "", "", settings.model, settings.printerName, demo = false)
-                    vm.setDemo(false)
-                }) { Text("Стереть", color = MaterialTheme.colorScheme.error) }
-            },
-            dismissButton = { TextButton(onClick = { showDisconnect = false }) { Text("Отмена") } },
-        )
+        }
     }
+
 }
 
 @Composable
@@ -1087,12 +1181,75 @@ private fun SwitchRow(
     }
 }
 
+private val aboutPrivacyBullets = listOf(
+    "Работает только в локальной сети — напрямую с принтером по Wi-Fi.",
+    "Никаких аккаунтов и облака: данные не хранятся на чужих серверах.",
+    "IP-адрес, код доступа и файлы остаются только на вашем телефоне.",
+    "Приложение не собирает статистику и не передаёт данные третьим лицам.",
+    "Камера идёт по защищённому TLS-соединению, снимки сохраняются только у вас.",
+)
+
 @Composable
-private fun InfoRow(label: String, value: String) {
-    Row(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
-        Text(label, style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
-        Text(value, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+private fun AboutSectionTitle(text: String) {
+    Spacer(Modifier.height(16.dp))
+    Text(
+        text,
+        style = MaterialTheme.typography.labelMedium,
+        fontWeight = FontWeight.Bold,
+        letterSpacing = 1.2.sp,
+        color = MaterialTheme.colorScheme.primary,
+        modifier = Modifier.padding(horizontal = 2.dp),
+    )
+    Spacer(Modifier.height(8.dp))
+}
+
+/** Одинаковые карточки-ссылки: заголовок, иконка, название и подпись. */
+@Composable
+private fun AboutLink(
+    title: String,
+    value: String,
+    subtitle: String,
+    url: String,
+    container: Color,
+    content: Color,
+    icon: @Composable () -> Unit,
+) {
+    val context = LocalContext.current
+    Column(Modifier.fillMaxWidth()) {
+        Text(title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+        Spacer(Modifier.height(6.dp))
+        Surface(
+            onClick = {
+                runCatching {
+                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                }
+            },
+            shape = RoundedCornerShape(18.dp),
+            color = container,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Row(
+                Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(Modifier.size(42.dp), contentAlignment = Alignment.Center) { icon() }
+                Spacer(Modifier.width(12.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(value, fontWeight = FontWeight.Bold)
+                    Text(
+                        subtitle,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = content.copy(alpha = 0.78f),
+                    )
+                }
+                Icon(
+                    Icons.Rounded.ChevronRight,
+                    null,
+                    Modifier.size(20.dp),
+                    tint = content.copy(alpha = 0.78f),
+                )
+            }
+        }
     }
 }
 
@@ -1152,12 +1309,24 @@ private fun HuePicker(hue: Int, onHue: (Int) -> Unit) {
 }
 
 @Composable
-private fun WavePreview() {
-    Spacer(Modifier.height(10.dp))
-    ru.layerpilot.ui.components.WavyProgress(
-        progress = 0.62f,
-        modifier = Modifier.fillMaxWidth(),
-        height = 14.dp,
-    )
+private fun GaugeSelector(
+    label: String,
+    options: List<String>,
+    selected: Int,
+    onSelect: (Int) -> Unit,
+) {
+    Spacer(Modifier.height(8.dp))
+    Text(label, style = MaterialTheme.typography.bodyMedium,
+        color = MaterialTheme.colorScheme.onSurfaceVariant)
+    Spacer(Modifier.height(6.dp))
+    ChipFlow {
+        options.forEachIndexed { index, text ->
+            FilterChip(
+                selected = selected == index,
+                onClick = { onSelect(index) },
+                label = { Text(text) },
+            )
+        }
+    }
 }
 

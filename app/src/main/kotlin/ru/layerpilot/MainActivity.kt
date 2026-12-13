@@ -2,39 +2,45 @@ package ru.layerpilot
 
 import android.content.Intent
 import android.os.Bundle
+import android.provider.Settings
 import androidx.fragment.app.FragmentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.animation.AnimatedContentTransitionScope
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.ui.Alignment
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Folder
-import androidx.compose.material.icons.outlined.Print
 import androidx.compose.material.icons.outlined.Science
 import androidx.compose.material.icons.rounded.Folder
-import androidx.compose.material.icons.rounded.Print
-import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.Science
-import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
-import androidx.compose.material3.NavigationBarItem
-import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.TextButton
@@ -49,15 +55,20 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricPrompt
 import androidx.core.content.ContextCompat
 import androidx.compose.ui.platform.LocalView
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
@@ -68,6 +79,9 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
+import kotlin.math.roundToInt
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import ru.layerpilot.data.identity.AppIdentity
 import ru.layerpilot.ui.AppViewModel
 import ru.layerpilot.ui.screens.AmsScreen
@@ -96,24 +110,14 @@ import ru.layerpilot.clawd.ClawdOverlay
 
 class MainActivity : FragmentActivity() {
 
-    private var pendingPrinterAction by mutableStateOf<String?>(null)
     private var pendingShortcut by mutableStateOf<String?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        pendingPrinterAction = intent?.getStringExtra("printer_action")
         pendingShortcut = intent?.getStringExtra("shortcut")
         setContent {
             val vm: AppViewModel = viewModel()
-            LaunchedEffect(pendingPrinterAction) {
-                when (pendingPrinterAction) {
-                    "pause" -> vm.pause()
-                    "resume" -> vm.resume()
-                    "stop" -> vm.stop()
-                }
-                pendingPrinterAction = null
-            }
             val settings by vm.settings.collectAsStateWithLifecycle()
             val notificationPermission = rememberLauncherForActivityResult(
                 ActivityResultContracts.RequestPermission(),
@@ -182,10 +186,19 @@ class MainActivity : FragmentActivity() {
         }
     }
 
+    override fun onStart() {
+        super.onStart()
+        // При возврате из фона гарантируем foreground-сервис, даже если
+        // система успела его остановить.
+        runCatching { (application as LayerPilotApp).printerMonitor.ensureForeground() }
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        pendingPrinterAction = intent.getStringExtra("printer_action")
+        // Внешнее приложение может открыть MainActivity, но не должно
+        // получать возможность останавливать печать. Управление — только
+        // после явного нажатия внутри приложения.
         pendingShortcut = intent.getStringExtra("shortcut")
     }
 
@@ -198,38 +211,90 @@ private fun BiometricGate(enabled: Boolean, content: @Composable () -> Unit) {
     val context = LocalContext.current
     val activity = context as? FragmentActivity
     var unlocked by remember(enabled) { mutableStateOf(false) }
+    var error by remember(enabled) { mutableStateOf<String?>(null) }
     fun prompt() {
-        if (activity == null) { unlocked = true; return }
-        val manager = BiometricManager.from(context)
-        if (manager.canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_WEAK) != BiometricManager.BIOMETRIC_SUCCESS) {
-            unlocked = true
+        if (activity == null) {
+            error = "Не удалось открыть проверку личности"
             return
         }
-        BiometricPrompt(
-            activity,
-            ContextCompat.getMainExecutor(context),
-            object : BiometricPrompt.AuthenticationCallback() {
-                override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
-                    unlocked = true
-                }
-            },
-        ).authenticate(
-            BiometricPrompt.PromptInfo.Builder()
-                .setTitle("BambukHome")
-                .setSubtitle("Подтвердите личность")
-                .setNegativeButtonText("Отмена")
-                .setAllowedAuthenticators(BiometricManager.Authenticators.BIOMETRIC_WEAK)
-                .build(),
-        )
+        val manager = BiometricManager.from(context)
+        val biometric = BiometricManager.Authenticators.BIOMETRIC_WEAK
+        val deviceCredential = BiometricManager.Authenticators.DEVICE_CREDENTIAL
+        var authenticators = biometric or deviceCredential
+        var can = runCatching { manager.canAuthenticate(authenticators) }
+            .getOrDefault(BiometricManager.BIOMETRIC_ERROR_UNSUPPORTED)
+        if (can != BiometricManager.BIOMETRIC_SUCCESS) {
+            // На старых прошивках комбинация с PIN может быть недоступна,
+            // но биометрия работает отдельно.
+            authenticators = biometric
+            can = runCatching { manager.canAuthenticate(authenticators) }
+                .getOrDefault(BiometricManager.BIOMETRIC_ERROR_UNSUPPORTED)
+        }
+        if (can != BiometricManager.BIOMETRIC_SUCCESS) {
+            // Fail closed: если биометрия/PIN недоступны, контент не открываем.
+            error = "Биометрия или PIN недоступны. Настройте блокировку экрана."
+            return
+        }
+        error = null
+        runCatching {
+            BiometricPrompt(
+                activity,
+                ContextCompat.getMainExecutor(context),
+                object : BiometricPrompt.AuthenticationCallback() {
+                    override fun onAuthenticationSucceeded(
+                        result: BiometricPrompt.AuthenticationResult,
+                    ) {
+                        unlocked = true
+                        error = null
+                    }
+
+                    override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
+                        error = errString.toString()
+                    }
+
+                    override fun onAuthenticationFailed() {
+                        error = "Не удалось распознать. Попробуйте ещё раз."
+                    }
+                },
+            ).authenticate(
+                BiometricPrompt.PromptInfo.Builder()
+                    .setTitle("BambukHome")
+                    .setSubtitle("Подтвердите личность")
+                    .setAllowedAuthenticators(authenticators)
+                    .build(),
+            )
+        }.onFailure {
+            error = it.message ?: "Не удалось открыть проверку личности"
+        }
     }
     LaunchedEffect(enabled) { if (enabled) prompt() }
     if (unlocked) content() else {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
                 Text("BambukHome", style = MaterialTheme.typography.headlineMedium,
                     color = MaterialTheme.colorScheme.primary)
+                error?.let {
+                    Text(
+                        it,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
                 androidx.compose.material3.TextButton(onClick = { prompt() }) {
                     Text("Открыть по биометрии")
+                }
+                androidx.compose.material3.TextButton(onClick = {
+                    runCatching {
+                        context.startActivity(
+                            Intent(Settings.ACTION_SECURITY_SETTINGS)
+                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                        )
+                    }
+                }) {
+                    Text("Настройки безопасности")
                 }
             }
         }
@@ -280,6 +345,86 @@ private fun TabIcon(tab: Tab, selected: Boolean) {
     )
 }
 
+/**
+ * Компактная плавающая капсула внизу: 3 вкладки с иконкой и подписью,
+ * выбранная вкладка подсвечена «пилюлей», которая плавно скользит.
+ * Ripple при нажатии берётся из темы Material 3.
+ */
+@Composable
+private fun AppBottomBar(
+    tabs: List<Tab>,
+    route: String,
+    onSelect: (String) -> Unit,
+) {
+    val selectedIndex = tabs.indexOfFirst { it.route == route }.coerceAtLeast(0)
+    Surface(
+        shape = RoundedCornerShape(32.dp),
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        shadowElevation = 10.dp,
+        tonalElevation = 0.dp,
+        modifier = Modifier
+            .navigationBarsPadding()
+            .padding(start = 24.dp, end = 24.dp, bottom = 12.dp)
+            .fillMaxWidth(),
+    ) {
+        BoxWithConstraints(
+            Modifier
+                .fillMaxWidth()
+                .height(64.dp),
+        ) {
+            val itemWidth = maxWidth / tabs.size
+            val targetOffset = itemWidth * selectedIndex
+            val offset by animateDpAsState(
+                targetValue = targetOffset,
+                animationSpec = tween(durationMillis = 280, easing = FastOutSlowInEasing),
+                label = "tab-pill",
+            )
+            Box(
+                Modifier
+                    .offset { IntOffset(offset.toPx().roundToInt(), 0) }
+                    .width(itemWidth)
+                    .fillMaxHeight()
+                    .padding(horizontal = 6.dp, vertical = 8.dp)
+                    .clip(RoundedCornerShape(20.dp))
+                    .background(MaterialTheme.colorScheme.secondaryContainer),
+            )
+            Row(Modifier.fillMaxSize().zIndex(1f)) {
+                tabs.forEachIndexed { index, tab ->
+                    val selected = index == selectedIndex
+                    Column(
+                        Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
+                            .padding(horizontal = 4.dp)
+                            .clip(RoundedCornerShape(18.dp))
+                            .clickable(onClickLabel = tab.label) { onSelect(tab.route) },
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center,
+                    ) {
+                        Icon(
+                            if (selected) tab.icon else tab.inactiveIcon,
+                            contentDescription = null,
+                            modifier = Modifier.size(24.dp),
+                            tint = if (selected) MaterialTheme.colorScheme.onSecondaryContainer
+                            else MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Text(
+                            tab.label,
+                            fontSize = 11.sp,
+                            lineHeight = 13.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                            color = if (selected) MaterialTheme.colorScheme.onSecondaryContainer
+                            else MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
 @Composable
 private fun MainScaffold(
     vm: AppViewModel,
@@ -288,20 +433,34 @@ private fun MainScaffold(
 ) {
     val nav = rememberNavController()
     val settings by vm.settings.collectAsStateWithLifecycle()
-    val state by vm.snapshot.collectAsStateWithLifecycle()
+    // Слушаем только фазу печати, а не весь snapshot: иначе каждый пакет
+    // MQTT пересобирал бы весь Scaffold вместе с NavHost.
+    val phase by remember(vm) {
+        vm.snapshot.map { it.phase }.distinctUntilChanged()
+    }.collectAsStateWithLifecycle(initialValue = PrintPhase.OFFLINE)
     val context = LocalContext.current
     val view = LocalView.current
     val wide = LocalConfiguration.current.screenWidthDp >= 720
     val official = remember { AppIdentity.isOfficial(context) }
     var showUnofficial by remember { mutableStateOf(!official) }
     val tabs = remember { tabsFor() }
+    val tabRoutes = remember(tabs) { tabs.map { it.route }.toSet() }
     val backStack by nav.currentBackStackEntryAsState()
     val route = backStack?.destination?.route ?: "dashboard"
-    val showBar = route in tabs.map { it.route }
-    var announcedPhase by remember { mutableStateOf(state.phase) }
-    LaunchedEffect(state.phase) {
-        if (state.phase != announcedPhase) {
-            val text = when (state.phase) {
+    val showBar = tabs.any { it.route == route }
+    var tabForward by remember { mutableStateOf(true) }
+    fun selectTab(target: String) {
+        val from = tabs.indexOfFirst { it.route == route }
+        val to = tabs.indexOfFirst { it.route == target }
+        if (from >= 0 && to >= 0) tabForward = to > from
+        nav.openTab(target)
+    }
+    fun isTabTransition(from: String?, to: String?): Boolean =
+        from != null && to != null && from in tabRoutes && to in tabRoutes
+    var announcedPhase by remember { mutableStateOf(phase) }
+    LaunchedEffect(phase) {
+        if (phase != announcedPhase) {
+            val text = when (phase) {
                 PrintPhase.PRINTING -> "Печать началась"
                 PrintPhase.PAUSED -> "Печать приостановлена"
                 PrintPhase.FINISHED -> "Печать завершена"
@@ -309,7 +468,7 @@ private fun MainScaffold(
                 else -> null
             }
             if (text != null) view.announceForAccessibility(text)
-            announcedPhase = state.phase
+            announcedPhase = phase
         }
     }
     DisposableEffect(route, settings.hideCameraInRecents) {
@@ -326,6 +485,7 @@ private fun MainScaffold(
         when (pendingShortcut) {
             "farm" -> nav.navigate("farm") { launchSingleTop = true }
             "camera" -> nav.navigate("camera") { launchSingleTop = true }
+            "control" -> nav.navigate("control") { launchSingleTop = true }
         }
         if (pendingShortcut != null) onShortcutConsumed()
     }
@@ -335,55 +495,11 @@ private fun MainScaffold(
         containerColor = Color.Transparent,
         bottomBar = {
             if (showBar && !wide) {
-                Box(
-                    Modifier.fillMaxWidth().navigationBarsPadding()
-                        .padding(horizontal = 18.dp, vertical = 8.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Surface(
-                        shape = RoundedCornerShape(30.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.92f),
-                        tonalElevation = 3.dp,
-                        shadowElevation = 12.dp,
-                        border = androidx.compose.foundation.BorderStroke(
-                            1.dp,
-                            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f),
-                        ),
-                    ) {
-                NavigationBar(
-                    containerColor = Color.Transparent,
-                    tonalElevation = 0.dp,
-                    modifier = Modifier.height(72.dp).padding(horizontal = 6.dp),
-                ) {
-                    tabs.forEach { tab ->
-                        NavigationBarItem(
-                            selected = route == tab.route,
-                            onClick = { nav.openTab(tab.route) },
-                            icon = {
-                                TabIcon(
-                                    tab = tab,
-                                    selected = route == tab.route,
-                                )
-                            },
-                            label = {
-                                Text(
-                                    tab.label,
-                                    fontSize = 10.sp,
-                                    lineHeight = 12.sp,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            },
-                            colors = NavigationBarItemDefaults.colors(
-                                indicatorColor = MaterialTheme.colorScheme.primaryContainer,
-                                selectedIconColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                                selectedTextColor = MaterialTheme.colorScheme.onSurface,
-                            ),
-                        )
-                    }
-                }
-                    }
-                }
+                AppBottomBar(
+                    tabs = tabs,
+                    route = route,
+                    onSelect = { selectTab(it) },
+                )
             }
         },
     ) { padding ->
@@ -395,7 +511,7 @@ private fun MainScaffold(
                     tabs.forEach { tab ->
                         NavigationRailItem(
                             selected = route == tab.route,
-                            onClick = { nav.openTab(tab.route) },
+                            onClick = { selectTab(tab.route) },
                             icon = {
                                 TabIcon(
                                     tab = tab,
@@ -411,19 +527,67 @@ private fun MainScaffold(
             navController = nav,
             startDestination = "dashboard",
             modifier = Modifier.weight(1f).fillMaxSize(),
-            enterTransition = { androidx.compose.animation.EnterTransition.None },
-            exitTransition = { androidx.compose.animation.ExitTransition.None },
-            popEnterTransition = { androidx.compose.animation.EnterTransition.None },
-            popExitTransition = { androidx.compose.animation.ExitTransition.None },
+            enterTransition = {
+                val tabSwitch = isTabTransition(
+                    initialState.destination.route,
+                    targetState.destination.route,
+                )
+                val direction = if (tabSwitch) {
+                    if (tabForward) AnimatedContentTransitionScope.SlideDirection.Left
+                    else AnimatedContentTransitionScope.SlideDirection.Right
+                } else {
+                    AnimatedContentTransitionScope.SlideDirection.Left
+                }
+                slideIntoContainer(direction, tween(280)) + fadeIn(tween(280))
+            },
+            exitTransition = {
+                val tabSwitch = isTabTransition(
+                    initialState.destination.route,
+                    targetState.destination.route,
+                )
+                val direction = if (tabSwitch) {
+                    if (tabForward) AnimatedContentTransitionScope.SlideDirection.Left
+                    else AnimatedContentTransitionScope.SlideDirection.Right
+                } else {
+                    AnimatedContentTransitionScope.SlideDirection.Left
+                }
+                slideOutOfContainer(direction, tween(280)) + fadeOut(tween(280))
+            },
+            popEnterTransition = {
+                val tabSwitch = isTabTransition(
+                    initialState.destination.route,
+                    targetState.destination.route,
+                )
+                val direction = if (tabSwitch) {
+                    if (tabForward) AnimatedContentTransitionScope.SlideDirection.Left
+                    else AnimatedContentTransitionScope.SlideDirection.Right
+                } else {
+                    AnimatedContentTransitionScope.SlideDirection.Right
+                }
+                slideIntoContainer(direction, tween(280)) + fadeIn(tween(280))
+            },
+            popExitTransition = {
+                val tabSwitch = isTabTransition(
+                    initialState.destination.route,
+                    targetState.destination.route,
+                )
+                val direction = if (tabSwitch) {
+                    if (tabForward) AnimatedContentTransitionScope.SlideDirection.Left
+                    else AnimatedContentTransitionScope.SlideDirection.Right
+                } else {
+                    AnimatedContentTransitionScope.SlideDirection.Right
+                }
+                slideOutOfContainer(direction, tween(280)) + fadeOut(tween(280))
+            },
         ) {
             composable("dashboard") {
                 DashboardScreen(
                     vm = vm,
                     onSettings = { nav.navigate("settings") },
                     onControl = { nav.navigate("control") },
-                    onAms = { nav.openTab("ams") },
+                    onAms = { selectTab("ams") },
                     onCamera = { nav.navigate("camera") },
-                    onFiles = { nav.openTab("files") },
+                    onFiles = { selectTab("files") },
                     onPrinters = { nav.navigate("printers") },
                     onFarm = { nav.navigate("farm") },
                 )
@@ -488,7 +652,7 @@ private fun MainScaffold(
         }
         }
     }
-        if (settings.clawdEnabled && route in tabs.map { it.route }) {
+        if (settings.clawdEnabled && showBar) {
             ClawdOverlay(vm = vm, settings = settings)
         }
         video?.let { target ->

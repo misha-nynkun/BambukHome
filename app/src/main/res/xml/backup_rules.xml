@@ -1,4 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <full-backup-content>
-    <exclude domain="sharedpref" path="settings.preferences_pb" />
+    <!-- allowBackup=false; правила оставлены как второй барьер. -->
+    <exclude domain="file" path="datastore/" />
+    <exclude domain="sharedpref" path="widget.xml" />
+    <exclude domain="sharedpref" path="notification_state.xml" />
+    <exclude domain="sharedpref" path="ui.xml" />
+    <exclude domain="sharedpref" path="maintenance.xml" />
+    <exclude domain="sharedpref" path="tls_pins.xml" />
 </full-backup-content>

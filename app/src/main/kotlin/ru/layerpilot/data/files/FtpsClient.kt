@@ -2,18 +2,14 @@ package ru.layerpilot.data.files
 
 import java.io.InputStream
 import java.io.OutputStream
+import ru.layerpilot.data.security.PrinterTls
 import java.net.InetSocketAddress
 import java.net.Socket
 import java.text.SimpleDateFormat
 import java.util.Locale
-import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLSession
 import javax.net.ssl.SSLSocket
 import javax.net.ssl.SSLSocketFactory
-import javax.net.ssl.TrustManager
-import javax.net.ssl.X509TrustManager
-import java.security.SecureRandom
-import java.security.cert.X509Certificate
 
 /**
  * Минимальный implicit-FTPS клиент для принтеров Bambu.
@@ -32,7 +28,7 @@ class FtpsClient(
     private var input: InputStream? = null
     private var output: OutputStream? = null
     private var controlSession: SSLSession? = null
-    private val factory: SSLSocketFactory = insecureContext().socketFactory
+    private val factory: SSLSocketFactory = PrinterTls.sslContext(host, port).socketFactory
 
     fun connectAndLogin(user: String, password: String) {
         connect()
@@ -68,11 +64,14 @@ class FtpsClient(
 
     fun list(path: String): List<RawEntry> {
         val data = withDataConnection(if (path == "/") "LIST /" else "LIST $path") { socket ->
-            socket.inputStream.readBytes().toString(Charsets.UTF_8)
+            readLimited(socket.inputStream, 2 * 1024 * 1024).toString(Charsets.UTF_8)
         }
         return data.lineSequence()
             .mapNotNull(::parseEntry)
-            .filter { it.name != "." && it.name != ".." && !it.name.contains('/') }
+            .filter {
+                it.name != "." && it.name != ".." && !it.name.contains('/') &&
+                    it.name.none { c -> c.code < 0x20 }
+            }
             .toList()
     }
 
@@ -206,6 +205,11 @@ class FtpsClient(
 
     private fun command(text: String): Reply {
         val stream = output ?: throw FtpException("FTPS не подключён")
+        // Имена файлов и путь из настроек могут прийти из бэкапа/сети.
+        // CR/LF и управляющие символы превратили бы имя в новую FTP-команду.
+        if (text.length > 4096 || text.any { it == '\r' || it == '\n' || it.code < 0x20 }) {
+            throw FtpException("Недопустимый символ в FTP-команде")
+        }
         stream.write((text + "\r\n").toByteArray(Charsets.UTF_8))
         stream.flush()
         return readReply()
@@ -232,6 +236,17 @@ class FtpsClient(
             }
         }
         return Reply(code, builder.toString().trim())
+    }
+
+    private fun readLimited(stream: InputStream, limit: Int): ByteArray {
+        val out = java.io.ByteArrayOutputStream(minOf(limit, 256 * 1024))
+        val buffer = ByteArray(32 * 1024)
+        while (out.size() < limit) {
+            val read = stream.read(buffer, 0, minOf(buffer.size, limit - out.size()))
+            if (read < 0) break
+            out.write(buffer, 0, read)
+        }
+        return out.toByteArray()
     }
 
     private fun readLine(stream: InputStream): String? {
@@ -292,17 +307,6 @@ class FtpsClient(
                 }
                 cal.timeInMillis
             }.getOrDefault(0L)
-        }
-
-        private fun insecureContext(): SSLContext {
-            val manager = object : X509TrustManager {
-                override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) = Unit
-                override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?) = Unit
-                override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()
-            }
-            return SSLContext.getInstance("TLS").apply {
-                init(null, arrayOf<TrustManager>(manager), SecureRandom())
-            }
         }
 
         fun formatListingDate(millis: Long): String {

@@ -1,14 +1,13 @@
 package ru.layerpilot.ui.components
 
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.MaterialTheme
 import ru.layerpilot.ui.locale.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.tween
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -54,13 +53,21 @@ fun WaveGauge(
     modifier: Modifier = Modifier,
     size: Dp = 132.dp,
     animated: Boolean = true,
-    caption: String = "",
     accent: Color = MaterialTheme.colorScheme.primary,
+    wavy: Boolean = true,
+    amplitudeLevel: Int = 1,
+    speedLevel: Int = 1,
+    thicknessLevel: Int = 1,
 ) {
-    val style = LocalWaveStyle.current
     val target = progress.coerceIn(0f, 1f)
-    val shown by animateFloatAsState(target, tween(800), label = "gauge")
     val stroke = (size.value / 30f).dp.coerceIn(3.4.dp, 5.5.dp)
+    // Уровни 0..2 — как в MD3 Loader: низкая/средняя/высокая.
+    val amplitudes = floatArrayOf(0.6f, 1.0f, 1.5f)
+    val speeds = floatArrayOf(35f, 70f, 130f)
+    val thickness = floatArrayOf(0.83f, 1.0f, 1.33f)
+    val amp = amplitudes[amplitudeLevel.coerceIn(0, 2)]
+    val speed = speeds[speedLevel.coerceIn(0, 2)]
+    val thick = thickness[thicknessLevel.coerceIn(0, 2)]
     Box(modifier.size(size), contentAlignment = Alignment.Center) {
         ExpressiveCircularProgress(
             progress = target,
@@ -68,13 +75,18 @@ fun WaveGauge(
             strokeWidth = stroke,
             color = accent,
             trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
-            animated = animated && style.animated,
-            amplitudeScale = style.amplitude,
-            wavy = false,
+            animated = animated,
+            amplitudeScale = amp,
+            wavy = wavy,
+            waveSpeedDeg = speed,
+            thicknessScale = thick,
         )
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        Row(
+            verticalAlignment = Alignment.Bottom,
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
             Text(
-                text = (shown * 100).toInt().toString(),
+                text = (target * 100).toInt().toString(),
                 fontFamily = NdotFamily,
                 fontSize = (size.value * 0.30f).sp,
                 color = MaterialTheme.colorScheme.onSurface,
@@ -82,18 +94,12 @@ fun WaveGauge(
             )
             Text(
                 text = "%",
-                fontSize = (size.value * 0.11f).sp,
+                fontSize = (size.value * 0.12f).sp,
+                lineHeight = (size.value * 0.12f).sp,
                 fontWeight = FontWeight.Bold,
                 color = accent,
+                modifier = Modifier.padding(bottom = (size.value * 0.045f).dp),
             )
-            if (caption.isNotBlank()) {
-                Text(
-                    text = caption,
-                    fontSize = (size.value * 0.085f).sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                )
-            }
         }
     }
 }

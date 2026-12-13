@@ -15,6 +15,9 @@ import java.security.MessageDigest
 object AppIdentity {
     const val TELEGRAM_CHANNEL = "https://t.me/BambukHome"
     const val TELEGRAM_AUTHOR = "https://t.me/mikhail_qqq4"
+    const val FOURPDA_TOPIC = "https://4pda.to/forum/index.php?showtopic=1130115"
+    const val GITHUB_REPO = "https://github.com/misha-nynkun/BambukHome"
+    const val SHRIMP_REFERRAL = "https://t.me/ShrimpAgent?start=ref_uGIC7MPF0O"
     const val COPYRIGHT = "© 2026 BambukHome"
 
     /** SHA-256 сертификата оригинального release-ключа. */

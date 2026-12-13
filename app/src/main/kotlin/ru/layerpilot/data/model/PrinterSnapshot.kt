@@ -77,20 +77,56 @@ data class Spool(
 
 data class AmsUnit(
     val id: Int,
+    /**
+     * Служебный уровень из MQTT: 1 — самый влажный, 5 — самый сухой.
+     * В интерфейсе первому поколению показываем буквы A–E, как Bambu Studio:
+     * A (5) — сухо, E (1) — влажно.
+     */
     val humidity: Int,
     val temp: Float,
     val trays: List<Spool>,
-    /** Сырое показание датчика в процентах, если прошивка его отдаёт. */
+    /** Сырое показание датчика в процентах RH, если прошивка его отдаёт. */
     val humidityRaw: Int? = null,
+    /**
+     * Тип AMS из младшего полубайта поля `info`:
+     * 1 — AMS, 2 — AMS Lite, 3 — AMS 2 Pro, 4 — AMS HT.
+     */
+    val type: Int = 0,
 ) {
+    val isGen2: Boolean
+        get() = type == TYPE_AMS_2_PRO || type == TYPE_AMS_HT
+
+    /**
+     * Bambu Studio показывает процент только для AMS 2 Pro / AMS HT.
+     * У первого поколения датчик стоит на плате и процент врёт — там показывается
+     * уровень 1–5 (5 = сухо), как в студии.
+     */
     val humidityPercent: Int?
-        get() = humidityRaw?.takeIf { it in 0..100 }
+        get() = humidityRaw?.takeIf { it in 0..100 && (isGen2 || humidity !in 1..5) }
+
+    /** Bambu Studio 2.x показывает для первого поколения буквы A–E: A — сухо, E — влажно. */
+    val humidityLetter: String?
+        get() = when (humidity) {
+            5 -> "A"
+            4 -> "B"
+            3 -> "C"
+            2 -> "D"
+            1 -> "E"
+            else -> null
+        }
 
     val humidityLabel: String
         get() = when {
             humidityPercent != null -> "${humidityPercent}%"
-            humidity in 1..5 -> "$humidity/5"
+            humidityLetter != null -> humidityLetter!!
             else -> "—"
+        }
+
+    val humiditySummary: String
+        get() = when {
+            humidityPercent != null -> "влажность ${humidityPercent}%"
+            humidityLetter != null -> "уровень $humidityLetter"
+            else -> "влажность —"
         }
 
     val humidityHint: String
@@ -102,15 +138,24 @@ data class AmsUnit(
                     pct <= 30 -> "сухо"
                     else -> "норма"
                 }
-                humidity >= 4 -> "влажно"
-                humidity in 1..2 -> "сухо"
+                humidity == 5 -> "очень сухо"
+                humidity == 4 -> "сухо"
                 humidity == 3 -> "норма"
+                humidity == 2 -> "влажно"
+                humidity == 1 -> "очень влажно"
                 else -> "нет датчика"
             }
         }
 
     val humidityWarn: Boolean
-        get() = humidityPercent?.let { it >= 60 } ?: (humidity >= 4)
+        get() = humidityPercent?.let { it >= 60 } ?: (humidity in 1..2)
+
+    companion object {
+        const val TYPE_AMS = 1
+        const val TYPE_AMS_LITE = 2
+        const val TYPE_AMS_2_PRO = 3
+        const val TYPE_AMS_HT = 4
+    }
 }
 
 data class PrinterSnapshot(
@@ -175,6 +220,10 @@ data class PrinterSnapshot(
         get() = SPEED_NAMES[speedLevel] ?: "Стандарт"
 
     companion object {
+        private val FILE_EXTENSION = Regex("\\.(gcode\\.3mf|3mf|gcode)$", RegexOption.IGNORE_CASE)
+        private val PLATE_FILE = Regex("plate[_-]?(\\d+)\\.gcode", RegexOption.IGNORE_CASE)
+        private val ETA_FORMATTER = java.time.format.DateTimeFormatter.ofPattern("HH:mm")
+
         val SPEED_NAMES = mapOf(1 to "Тихий", 2 to "Стандарт", 3 to "Спорт", 4 to "Безумный")
         val SPEED_SHORT = mapOf(1 to "Тихий", 2 to "Стандарт", 3 to "Спорт", 4 to "Безум")
         val SPEED_PERCENT = mapOf(1 to 50, 2 to 100, 3 to 124, 4 to 166)
@@ -214,9 +263,10 @@ data class PrinterSnapshot(
             val p = raw.optJSONObject("print") ?: raw
             val state = p.optString("gcode_state", "IDLE").uppercase()
             val stage = p.optIntSafe("stg_cur", -1)
-            val ams = parseAms(p.optJSONObject("ams"))
-            val active = p.optJSONObject("ams")?.optString("tray_now", "255")?.toIntOrNull() ?: 255
-            val target = p.optJSONObject("ams")?.optString("tray_tar", "255")?.toIntOrNull() ?: 255
+            val amsObject = p.optJSONObject("ams")
+            val ams = parseAms(amsObject)
+            val active = amsObject?.optString("tray_now", "255")?.toIntOrNull() ?: 255
+            val target = amsObject?.optString("tray_tar", "255")?.toIntOrNull() ?: 255
             val errors = parseHms(p.optJSONArray("hms"))
             val external = parseExternal(p.optJSONObject("vt_tray"))
             val light = parseLight(p.optJSONArray("lights_report"))
@@ -239,9 +289,9 @@ data class PrinterSnapshot(
             val gcodeFile = p.optString("gcode_file")
             val name = (p.optString("subtask_name").ifBlank { gcodeFile })
                 .substringAfterLast('/')
-                .replace(Regex("\\.(gcode\\.3mf|3mf|gcode)$", RegexOption.IGNORE_CASE), "")
-            val plate = Regex("plate[_-]?(\\d+)\\.gcode", RegexOption.IGNORE_CASE)
-                .find(gcodeFile)?.groupValues?.getOrNull(1)?.toIntOrNull()?.coerceAtLeast(1) ?: 1
+                .replace(FILE_EXTENSION, "")
+            val plate = PLATE_FILE.find(gcodeFile)
+                ?.groupValues?.getOrNull(1)?.toIntOrNull()?.coerceAtLeast(1) ?: 1
             val wifi = p.optString("wifi_signal", "").filter { it.isDigit() || it == '-' }.toIntOrNull()
             return PrinterSnapshot(
                 phase = phase,
@@ -305,9 +355,17 @@ data class PrinterSnapshot(
                     trays = trays,
                     humidityRaw = u.optString("humidity_raw").toIntOrNull()
                         ?: u.optInt("humidity_raw", -1).takeIf { it in 0..100 },
+                    type = parseAmsType(u.opt("info")),
                 )
             }
             return out
+        }
+
+        /** Младший полубайт `info` — модель AMS. В протоколе это hex-строка. */
+        private fun parseAmsType(info: Any?): Int = when (info) {
+            is Number -> info.toInt() and 0x0F
+            is String -> info.trim().toLongOrNull(16)?.and(0x0F)?.toInt() ?: 0
+            else -> 0
         }
 
         private fun parseSpool(t: JSONObject, slot: Int, trayId: Int): Spool {
@@ -397,8 +455,11 @@ data class PrinterSnapshot(
 
         fun etaText(min: Int): String {
             if (min <= 0) return "—"
-            val fmt = java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault())
-            return fmt.format(java.util.Date(System.currentTimeMillis() + min * 60_000L))
+            // DateTimeFormatter неизменяемый и потокобезопасный: не создаём
+            // SimpleDateFormat на каждой перерисовке карточки печати.
+            return java.time.LocalTime.now()
+                .plusMinutes(min.toLong())
+                .format(ETA_FORMATTER)
         }
     }
 }

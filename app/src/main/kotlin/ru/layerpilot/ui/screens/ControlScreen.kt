@@ -1,7 +1,15 @@
+@file:OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+
 package ru.layerpilot.ui.screens
 
 import ru.layerpilot.data.models.SkipPlate
+import ru.layerpilot.data.models.SkipPart
 import ru.layerpilot.data.models.PlateInspector
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -35,6 +43,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.ArrowUpward
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ChevronLeft
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Home
@@ -42,6 +51,8 @@ import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material.icons.rounded.SkipNext
+import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
@@ -65,10 +76,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import ru.layerpilot.data.model.PrintPhase
+import ru.layerpilot.data.model.PrinterModel
 import ru.layerpilot.data.model.PrinterSnapshot
 import ru.layerpilot.data.printer.FanKind
 import ru.layerpilot.ui.AppViewModel
@@ -78,12 +91,21 @@ import ru.layerpilot.ui.components.TonalCard
 import ru.layerpilot.ui.components.WavySlider
 import ru.layerpilot.ui.components.slotLabel
 
+/** Одноразовое предупреждение о движении стола на процесс приложения. */
+private object MovementSafety {
+    var tableWarningShown = false
+}
+
 @Composable
 fun ControlScreen(vm: AppViewModel, onBack: () -> Unit) {
     val state by vm.snapshot.collectAsStateWithLifecycle()
     val settings by vm.settings.collectAsStateWithLifecycle()
     val busy = state.phase in listOf(PrintPhase.PRINTING, PrintPhase.PAUSED, PrintPhase.PREPARE)
+    val hasLidar = settings.model == PrinterModel.X1 ||
+        settings.model == PrinterModel.X1C || settings.model == PrinterModel.X1E
     var showSkip by remember { mutableStateOf(false) }
+    var showCalibration by remember { mutableStateOf(false) }
+    var skipSuccess by remember { mutableStateOf<List<SkipPart>?>(null) }
     var gcode by remember { mutableStateOf("") }
 
     Column(
@@ -106,7 +128,10 @@ fun ControlScreen(vm: AppViewModel, onBack: () -> Unit) {
             TonalCard(Modifier.fillMaxWidth()) {
                 Text("Скорость", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                 Spacer(Modifier.height(10.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
                     (1..4).forEach { level ->
                         FilterChip(
                             selected = state.speedLevel == level,
@@ -118,6 +143,39 @@ fun ControlScreen(vm: AppViewModel, onBack: () -> Unit) {
             }
 
             Movement(state = state, busy = busy, onMove = vm::move, onHome = { vm.home() }, onExtrude = vm::extrude)
+
+            TonalCard(Modifier.fillMaxWidth()) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Калибровка", style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold)
+                        Text(
+                            "Стол, вибрации и шум моторов — как в Bambu Studio",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Icon(Icons.Rounded.Tune, null, Modifier.size(22.dp),
+                        tint = MaterialTheme.colorScheme.primary)
+                }
+                Spacer(Modifier.height(10.dp))
+                Button(
+                    onClick = { showCalibration = true },
+                    enabled = !busy,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text("Калибровать принтер")
+                }
+                if (busy) {
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        "Доступно после окончания печати",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
 
             if (busy) {
                 TonalCard(Modifier.fillMaxWidth()) {
@@ -171,7 +229,46 @@ fun ControlScreen(vm: AppViewModel, onBack: () -> Unit) {
         }
     }
 
-    if (showSkip) SkipDialog(vm = vm, onDismiss = { showSkip = false })
+    if (showSkip) {
+        SkipDialog(
+            vm = vm,
+            onDismiss = { showSkip = false },
+            onSuccess = { parts ->
+                showSkip = false
+                skipSuccess = parts
+            },
+        )
+    }
+    skipSuccess?.let { parts ->
+        SkipSuccessDialog(parts = parts, onDismiss = { skipSuccess = null })
+    }
+
+    if (showCalibration) {
+        AlertDialog(
+            onDismissRequest = { showCalibration = false },
+            title = { Text("Калибровка принтера") },
+            text = {
+                Text(
+                    if (hasLidar) {
+                        "Принтер выровняет стол, проверит вибрации и шум моторов " +
+                            "и откалибрует лидар. Это занимает несколько минут и требует свободного стола."
+                    } else {
+                        "Принтер выровняет стол, проверит вибрации и шум моторов. " +
+                            "Это занимает несколько минут и требует свободного стола."
+                    },
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    showCalibration = false
+                    vm.calibrateAll()
+                }) { Text("Запустить") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showCalibration = false }) { Text("Отмена") }
+            },
+        )
+    }
 }
 
 @Composable
@@ -253,7 +350,10 @@ private fun TempSlider(
         amplitude = amplitude,
         animated = animated,
     )
-    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+    FlowRow(
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
         presets.forEach { preset ->
             FilterChip(
                 selected = local.toInt() == preset,
@@ -353,6 +453,8 @@ internal fun Movement(
     showExtrude: Boolean = true,
 ) {
     var step by remember { mutableStateOf(10) }
+    var pendingZ by remember { mutableStateOf<Int?>(null) }
+    var pendingExtrude by remember { mutableStateOf<Int?>(null) }
     TonalCard(Modifier.fillMaxWidth()) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("Перемещение", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
@@ -366,7 +468,7 @@ internal fun Movement(
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
             Text("Шаг", style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
-            listOf(1, 10, 50).forEach { value ->
+            listOf(1, 3, 10).forEach { value ->
                 FilterChip(selected = step == value, onClick = { step = value },
                     label = { Text("$value мм") })
             }
@@ -396,32 +498,104 @@ internal fun Movement(
             }
             Spacer(Modifier.height(12.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                MoveButton(Icons.Rounded.KeyboardArrowDown, "Z−", enabled = !busy) { onMove("Z", -step) }
-                MoveButton(Icons.Rounded.KeyboardArrowUp, "Z+", enabled = !busy) { onMove("Z", step) }
+                MoveButton(Icons.Rounded.KeyboardArrowDown, "стол вниз", enabled = !busy,
+                    width = 64.dp) {
+                    // Раньше эта кнопка (Z−) поднимала стол. Теперь стрелка
+                    // соответствует движению вниз: Z+ опускает стол.
+                    if (MovementSafety.tableWarningShown) onMove("Z", step) else {
+                        MovementSafety.tableWarningShown = true
+                        pendingZ = step
+                    }
+                }
+                MoveButton(Icons.Rounded.KeyboardArrowUp, "стол вверх", enabled = !busy,
+                    width = 64.dp) {
+                    if (MovementSafety.tableWarningShown) onMove("Z", -step) else {
+                        MovementSafety.tableWarningShown = true
+                        pendingZ = -step
+                    }
+                }
                 MoveButton(Icons.Rounded.Home, "Домой", enabled = !busy) { onHome() }
             }
         }
         if (showExtrude) {
             Spacer(Modifier.height(10.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                FilledTonalButton(onClick = { onExtrude(10) }, enabled = !busy,
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                FilledTonalButton(onClick = { pendingExtrude = 10 }, enabled = !busy,
                     shape = RoundedCornerShape(14.dp)) {
                     Icon(Icons.Rounded.Add, null, Modifier.size(17.dp))
                     Spacer(Modifier.width(4.dp))
                     Text("10 мм")
                 }
-                FilledTonalButton(onClick = { onExtrude(-10) }, enabled = !busy,
+                FilledTonalButton(onClick = { pendingExtrude = -10 }, enabled = !busy,
                     shape = RoundedCornerShape(14.dp)) {
                     Icon(Icons.Rounded.Remove, null, Modifier.size(17.dp))
                     Spacer(Modifier.width(4.dp))
                     Text("10 мм")
                 }
-                Spacer(Modifier.weight(1f))
                 Text("сопло ${state.nozzle.toInt()}°", fontSize = 11.sp, lineHeight = 15.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.align(Alignment.CenterVertically))
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
+    }
+
+    pendingZ?.let { delta ->
+        val down = delta > 0
+        AlertDialog(
+            onDismissRequest = { pendingZ = null },
+            icon = { Icon(Icons.Rounded.WarningAmber, null) },
+            title = { Text("ВНИМАНИЕ") },
+            text = {
+                Text(
+                    "Стол сейчас начнёт движение ${if (down) "вниз" else "вверх"} " +
+                        "на ${if (down) delta else -delta} мм. Убедитесь, что сопло не касается модели, " +
+                        "зона стола свободна, а руки находятся вне принтера.",
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val target = pendingZ
+                    pendingZ = null
+                    if (!busy && target != null) onMove("Z", target)
+                }) { Text("Двигать стол") }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingZ = null }) { Text("Отмена") }
+            },
+        )
+    }
+
+    pendingExtrude?.let { delta ->
+        val extrude = delta > 0
+        AlertDialog(
+            onDismissRequest = { pendingExtrude = null },
+            icon = { Icon(Icons.Rounded.WarningAmber, null) },
+            title = { Text("ВНИМАНИЕ") },
+            text = {
+                Text(
+                    if (extrude) {
+                        "Пластик будет выдавлен из сопла на 10 мм. Убедитесь, что сопло прогрето, " +
+                            "находится над столом и под ним нет модели или пальцев. Излишки пластика " +
+                            "могут прилипнуть к детали."
+                    } else {
+                        "Пластик будет втянут в сопло на 10 мм. Убедитесь, что сопло прогрето и не " +
+                            "упирается в модель. Не тяните пруток руками во время втягивания."
+                    },
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val target = pendingExtrude
+                    pendingExtrude = null
+                    if (!busy && target != null) onExtrude(target)
+                }) { Text(if (extrude) "Выдавить" else "Втянуть") }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingExtrude = null }) { Text("Отмена") }
+            },
+        )
     }
 }
 
@@ -430,6 +604,7 @@ private fun MoveButton(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     label: String,
     enabled: Boolean,
+    width: androidx.compose.ui.unit.Dp = 56.dp,
     onClick: () -> Unit,
 ) {
     Surface(
@@ -437,7 +612,7 @@ private fun MoveButton(
         enabled = enabled,
         shape = RoundedCornerShape(16.dp),
         color = MaterialTheme.colorScheme.surfaceContainerHigh,
-        modifier = Modifier.size(56.dp),
+        modifier = Modifier.size(width = width, height = 56.dp),
     ) {
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
@@ -454,9 +629,15 @@ private fun MoveButton(
 }
 
 @Composable
-private fun SkipDialog(vm: AppViewModel, onDismiss: () -> Unit) {
+private fun SkipDialog(
+    vm: AppViewModel,
+    onDismiss: () -> Unit,
+    onSuccess: (List<SkipPart>) -> Unit,
+) {
     val plate by vm.skipPlate.collectAsStateWithLifecycle()
     val loading by vm.skipLoading.collectAsStateWithLifecycle()
+    val snapshot by vm.snapshot.collectAsStateWithLifecycle()
+    val skipped = remember(snapshot.skippedObjects) { snapshot.skippedObjects.toSet() }
     val selected = remember { mutableStateListOf<Int>() }
     var loaded by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
@@ -490,12 +671,16 @@ private fun SkipDialog(vm: AppViewModel, onDismiss: () -> Unit) {
                     SkipPlateView(
                         plate = plate!!,
                         selected = selected,
+                        skipped = skipped,
                         onToggle = { id ->
-                            if (id in selected) selected.remove(id) else selected.add(id)
+                            if (id !in skipped) {
+                                if (id in selected) selected.remove(id) else selected.add(id)
+                            }
                         },
                     )
                     Spacer(Modifier.height(10.dp))
                     plate!!.parts.forEachIndexed { index, obj ->
+                        val isSkipped = obj.id in skipped
                         Row(
                             Modifier.fillMaxWidth().padding(vertical = 2.dp),
                             verticalAlignment = Alignment.CenterVertically,
@@ -506,15 +691,39 @@ private fun SkipDialog(vm: AppViewModel, onDismiss: () -> Unit) {
                                 fontSize = 11.sp,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
-                            Checkbox(
-                                checked = obj.id in selected,
-                                onCheckedChange = { checked ->
-                                    if (checked) selected.add(obj.id) else selected.remove(obj.id)
-                                },
+                            if (isSkipped) {
+                                Icon(
+                                    Icons.Rounded.CheckCircle,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(20.dp),
+                                    tint = MaterialTheme.colorScheme.error,
+                                )
+                                Spacer(Modifier.width(8.dp))
+                            } else {
+                                Checkbox(
+                                    checked = obj.id in selected,
+                                    onCheckedChange = { checked ->
+                                        if (checked) selected.add(obj.id) else selected.remove(obj.id)
+                                    },
+                                )
+                            }
+                            Text(
+                                obj.name,
+                                modifier = Modifier.weight(1f),
+                                color = if (isSkipped) MaterialTheme.colorScheme.error
+                                else MaterialTheme.colorScheme.onSurface,
                             )
-                            Text(obj.name, modifier = Modifier.weight(1f))
-                            Text("#${obj.id}", fontSize = 11.sp, lineHeight = 15.sp,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            if (isSkipped) {
+                                Text(
+                                    "пропущена",
+                                    fontSize = 11.sp,
+                                    lineHeight = 15.sp,
+                                    color = MaterialTheme.colorScheme.error,
+                                )
+                            } else {
+                                Text("#${obj.id}", fontSize = 11.sp, lineHeight = 15.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
                         }
                     }
                     Text("Печать выбранных деталей прекратится со следующего слоя. Действие необратимо.",
@@ -525,7 +734,21 @@ private fun SkipDialog(vm: AppViewModel, onDismiss: () -> Unit) {
         },
         confirmButton = {
             TextButton(
-                onClick = { vm.requestSkipObjects(selected.toList()); onDismiss() },
+                onClick = {
+                    val ids = selected.filter { it !in skipped }
+                    if (ids.isEmpty()) {
+                        error = "Выберите хотя бы одну деталь"
+                        return@TextButton
+                    }
+                    val parts = plate?.parts?.filter { it.id in ids }.orEmpty()
+                    if (vm.requestSkipObjects(ids)) {
+                        selected.clear()
+                        onSuccess(parts)
+                        onDismiss()
+                    } else {
+                        error = "Команда не ушла: нет связи с принтером"
+                    }
+                },
                 enabled = selected.isNotEmpty() && !loading,
             ) { Text("Пропустить (${selected.size})") }
         },
@@ -534,9 +757,111 @@ private fun SkipDialog(vm: AppViewModel, onDismiss: () -> Unit) {
 }
 
 @Composable
+private fun SkipSuccessDialog(parts: List<SkipPart>, onDismiss: () -> Unit) {
+    var shown by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { shown = true }
+    val scale by animateFloatAsState(
+        targetValue = if (shown) 1f else 0.55f,
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioMediumBouncy,
+            stiffness = Spring.StiffnessLow,
+        ),
+        label = "skip-success-scale",
+    )
+    val alpha by animateFloatAsState(
+        targetValue = if (shown) 1f else 0f,
+        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+        label = "skip-success-alpha",
+    )
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Пропуск принят") },
+        text = {
+            Column(
+                Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Box(
+                    Modifier
+                        .size(88.dp)
+                        .graphicsLayer {
+                            scaleX = scale
+                            scaleY = scale
+                            this.alpha = alpha
+                        }
+                        .background(MaterialTheme.colorScheme.primaryContainer, CircleShape),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        Icons.Rounded.CheckCircle,
+                        contentDescription = null,
+                        modifier = Modifier.size(52.dp),
+                        tint = MaterialTheme.colorScheme.primary,
+                    )
+                }
+                Spacer(Modifier.height(14.dp))
+                Text(
+                    "Со следующего слоя принтер не будет печатать выбранные детали.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    textAlign = TextAlign.Center,
+                )
+                if (parts.isNotEmpty()) {
+                    Spacer(Modifier.height(12.dp))
+                    parts.take(4).forEach { part ->
+                        Row(
+                            Modifier.fillMaxWidth().padding(vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(
+                                Icons.Rounded.SkipNext,
+                                contentDescription = null,
+                                modifier = Modifier.size(17.dp),
+                                tint = MaterialTheme.colorScheme.error,
+                            )
+                            Spacer(Modifier.width(7.dp))
+                            Text(
+                                part.name,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.error,
+                                maxLines = 1,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Text(
+                                "пропущена",
+                                fontSize = 11.sp,
+                                lineHeight = 15.sp,
+                                color = MaterialTheme.colorScheme.error,
+                            )
+                        }
+                    }
+                    if (parts.size > 4) {
+                        Text(
+                            "и ещё ${parts.size - 4}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+                Spacer(Modifier.height(12.dp))
+                Text(
+                    "Действие необратимо: вернуть деталь можно только новой печатью.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("Понятно") }
+        },
+    )
+}
+
+@Composable
 private fun SkipPlateView(
     plate: SkipPlate,
     selected: List<Int>,
+    skipped: Set<Int>,
     onToggle: (Int) -> Unit,
 ) {
     val grid = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)
@@ -544,8 +869,10 @@ private fun SkipPlateView(
     val outline = MaterialTheme.colorScheme.outline.copy(alpha = 0.5f)
     val normalFill = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
     val normalLine = MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)
-    val skipFill = MaterialTheme.colorScheme.error.copy(alpha = 0.5f)
-    val skipLine = MaterialTheme.colorScheme.error
+    val selectedFill = MaterialTheme.colorScheme.tertiary.copy(alpha = 0.5f)
+    val selectedLine = MaterialTheme.colorScheme.tertiary
+    val skippedFill = MaterialTheme.colorScheme.error.copy(alpha = 0.5f)
+    val skippedLine = MaterialTheme.colorScheme.error
     val preview = remember(plate.preview) {
         plate.preview?.let { runCatching { android.graphics.BitmapFactory.decodeByteArray(it, 0, it.size) }.getOrNull() }
             ?.asImageBitmap()
@@ -590,7 +917,8 @@ private fun SkipPlateView(
             drawRect(outline, style = Stroke(width = 2.dp.toPx()))
             plate.parts.forEach { part ->
                 if (!part.hasShape) return@forEach
-                val isSelected = part.id in selected
+                val isSkipped = part.id in skipped
+                val isSelected = part.id in selected && !isSkipped
                 val path = Path()
                 part.polygon.forEachIndexed { index, point ->
                     val px = point.x * sx
@@ -598,17 +926,32 @@ private fun SkipPlateView(
                     if (index == 0) path.moveTo(px, py) else path.lineTo(px, py)
                 }
                 path.close()
-                drawPath(path, color = if (isSelected) skipFill else normalFill)
                 drawPath(
                     path,
-                    color = if (isSelected) skipLine else normalLine,
-                    style = Stroke(width = (if (isSelected) 2.5f else 1.5f).dp.toPx()),
+                    color = when {
+                        isSkipped -> skippedFill
+                        isSelected -> selectedFill
+                        else -> normalFill
+                    },
+                )
+                drawPath(
+                    path,
+                    color = when {
+                        isSkipped -> skippedLine
+                        isSelected -> selectedLine
+                        else -> normalLine
+                    },
+                    style = Stroke(width = (if (isSkipped || isSelected) 2.5f else 1.5f).dp.toPx()),
                 )
                 val cx = part.polygon.map { it.x }.average().toFloat() * sx
                 val cy = size.height - part.polygon.map { it.y }.average().toFloat() * sy
-                val label = "${plate.parts.indexOf(part) + 1}"
+                val label = if (isSkipped) "×" else "${plate.parts.indexOf(part) + 1}"
                 drawCircle(
-                    color = if (isSelected) skipLine else normalLine,
+                    color = when {
+                        isSkipped -> skippedLine
+                        isSelected -> selectedLine
+                        else -> normalLine
+                    },
                     radius = 9.dp.toPx(),
                     center = Offset(cx, cy),
                 )

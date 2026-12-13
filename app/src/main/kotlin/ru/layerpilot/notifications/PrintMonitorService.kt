@@ -17,7 +17,6 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import ru.layerpilot.LayerPilotApp
 import ru.layerpilot.R
-import ru.layerpilot.ui.locale.Lang
 
 /**
  * Держит процесс живым, пока идёт печать, чтобы MQTT получал обновления
@@ -32,21 +31,28 @@ class PrintMonitorService : Service() {
 
     override fun onCreate() {
         super.onCreate()
-        startAsForeground(null)
+        if (!startAsForeground(null)) {
+            stopSelf()
+            return
+        }
+        isRunning = true
         watcher = scope.launch {
             var lastKey = ""
             var lastAt = 0L
             PrintState.state.collect { data ->
                 val now = android.os.SystemClock.elapsedRealtime()
                 if (data == null) {
-                    startAsForeground(null)
+                    if (!startAsForeground(null)) stopSelf()
                     lastKey = ""
                     return@collect
                 }
                 val s = data.snapshot
                 val key = "${s.phase}|${s.progress}|${s.layer}|${s.remainingMin}|${s.errors.size}"
                 if (key != lastKey || now - lastAt > 30_000) {
-                    startAsForeground(data)
+                    if (!startAsForeground(data)) {
+                        stopSelf()
+                        return@collect
+                    }
                     lastKey = key
                     lastAt = now
                 }
@@ -55,31 +61,36 @@ class PrintMonitorService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        startAsForeground(PrintState.state.value)
-        return START_NOT_STICKY
+        if (!startAsForeground(PrintState.state.value)) {
+            stopSelf(startId)
+            return START_NOT_STICKY
+        }
+        // START_STICKY: после убийства процесса системой сервис поднимется
+        // снова и продолжит следить за принтером.
+        return START_STICKY
     }
 
     override fun onDestroy() {
+        isRunning = false
         watcher?.cancel()
         scope.cancel()
         super.onDestroy()
     }
 
-    private fun startAsForeground(data: PrintData?) {
-        runCatching {
-            val notification = if (data == null) baseNotification()
-            else PrintNotifications.build(this, data.snapshot, data.printerName)
-            if (Build.VERSION.SDK_INT >= 34) {
-                startForeground(
-                    PrintNotifications.ID,
-                    notification,
-                    ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE,
-                )
-            } else {
-                startForeground(PrintNotifications.ID, notification)
-            }
+    private fun startAsForeground(data: PrintData?): Boolean = runCatching {
+        val notification = if (data == null) baseNotification()
+        else PrintNotifications.build(this, data.snapshot, data.printerName)
+        if (Build.VERSION.SDK_INT >= 34) {
+            startForeground(
+                PrintNotifications.ID,
+                notification,
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE,
+            )
+        } else {
+            startForeground(PrintNotifications.ID, notification)
         }
-    }
+        true
+    }.getOrDefault(false)
 
     private fun baseNotification(): Notification {
         val pending = android.app.PendingIntent.getActivity(
@@ -89,25 +100,28 @@ class PrintMonitorService : Service() {
         return NotificationCompat.Builder(this, LayerPilotApp.CHANNEL_PROGRESS)
             .setSmallIcon(R.drawable.ic_stat_bambuk)
             .setContentTitle("BambukHome")
-            .setContentText(Lang.translate("Печать"))
+            .setContentText("Слежу за принтером")
             .setContentIntent(pending)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setSilent(true)
             .setShowWhen(false)
-            .setProgress(0, 0, true)
             .build()
     }
 
     companion object {
-        fun start(context: Context) {
-            if (!PrintNotifications.allowed(context)) return
-            runCatching {
+        @Volatile
+        var isRunning = false
+
+        fun start(context: Context): Boolean {
+            if (!PrintNotifications.allowed(context)) return false
+            return runCatching {
                 ContextCompat.startForegroundService(
                     context,
                     Intent(context, PrintMonitorService::class.java),
                 )
-            }
+                true
+            }.getOrDefault(false)
         }
 
         fun stop(context: Context) {

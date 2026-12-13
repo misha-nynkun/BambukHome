@@ -4,6 +4,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -64,10 +65,16 @@ class FarmRepository(private val limit: Int = 8) {
     fun stop() {
         jobs.forEach { it.cancel() }
         jobs.clear()
-        repositories.values.forEach { it.disconnect() }
+        repositories.values.forEach { it.close() }
         repositories.clear()
         _monitored.value = 0
         _states.value = emptyMap()
+    }
+
+    /** Освобождает корутины репозитория при уничтожении ViewModel. */
+    fun close() {
+        stop()
+        scope.cancel()
     }
 
     fun command(id: String, action: String) {

@@ -4,6 +4,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -50,10 +51,16 @@ class PrinterRepository {
     private var demoState = demoInitial(true)
     private var demoTicker: Job? = null
     private var retryJob: Job? = null
+    private var retryAttempt = 0
     private var generation = 0
+    private var lastJobKey = ""
+    /** Локальная отметка пропущенных деталей: UI не ждёт следующего pushall. */
+    private val localSkipped = java.util.Collections.synchronizedSet(mutableSetOf<Int>())
 
     fun connect(config: PrinterConfig, demoMode: Boolean = false, demoWithAms: Boolean = true) {
         generation++
+        retryAttempt = 0
+        localSkipped.clear()
         stopEverything()
         this.config = config
         this.demo = demoMode
@@ -69,6 +76,7 @@ class PrinterRepository {
         val client = MqttPrinterClient(config, ::onMessage) { status ->
             _connection.value = status
             if (status is ConnectionStatus.Connected) {
+                retryAttempt = 0
                 _connection.value = ConnectionStatus.Connected()
             } else if (status is ConnectionStatus.Error) {
                 scheduleRetry(token)
@@ -80,9 +88,18 @@ class PrinterRepository {
 
     fun disconnect() {
         generation++
+        retryAttempt = 0
+        localSkipped.clear()
         stopEverything()
         _connection.value = ConnectionStatus.Idle
         _snapshot.value = PrinterSnapshot(phase = PrintPhase.OFFLINE, online = false)
+    }
+
+    /** Останавливает MQTT и отложенные задачи при уничтожении ViewModel. */
+    fun close() {
+        generation++
+        stopEverything()
+        scope.cancel()
     }
 
     private fun stopEverything() {
@@ -98,14 +115,21 @@ class PrinterRepository {
     private fun scheduleRetry(token: Int) {
         if (demo) return
         retryJob?.cancel()
+        // Не долбим принтер каждые 8 секунд, если он выключен: 8 → 16 → 32 → 60 с.
+        val waitMs = (8_000L shl retryAttempt.coerceIn(0, 3)).coerceAtMost(60_000L)
+        retryAttempt = (retryAttempt + 1).coerceAtMost(3)
         retryJob = scope.launch {
-            delay(8_000)
+            delay(waitMs)
             val cfg = config ?: return@launch
             if (token != generation || _connection.value is ConnectionStatus.Connected) return@launch
             mqtt?.disconnect()
             val client = MqttPrinterClient(cfg, ::onMessage) { status ->
                 _connection.value = status
-                if (status is ConnectionStatus.Error) scheduleRetry(token)
+                if (status is ConnectionStatus.Connected) {
+                    retryAttempt = 0
+                } else if (status is ConnectionStatus.Error) {
+                    scheduleRetry(token)
+                }
             }
             mqtt = client
             client.connect()
@@ -118,7 +142,16 @@ class PrinterRepository {
         val print = root.optJSONObject("print") ?: return
         merge(rawPrint, print)
         val parsed = PrinterSnapshot.parse(JSONObject().put("print", rawPrint))
-        _snapshot.value = parsed
+        val jobKey = "${parsed.jobName}|${parsed.totalLayers}|${parsed.subtaskId}"
+        if (jobKey != lastJobKey) {
+            if (lastJobKey.isNotBlank()) localSkipped.clear()
+            lastJobKey = jobKey
+        }
+        _snapshot.value = synchronized(localSkipped) {
+            if (localSkipped.isEmpty()) parsed else parsed.copy(
+                skippedObjects = (parsed.skippedObjects + localSkipped).distinct(),
+            )
+        }
         if (_connection.value !is ConnectionStatus.Connected) {
             _connection.value = ConnectionStatus.Connected()
         }
@@ -225,6 +258,21 @@ class PrinterRepository {
         return gcode("G28")
     }
 
+    /**
+     * Полная калибровка принтера.
+     *
+     * `option` — битовая маска Bambu: 1 — лидар (только X1), 2 — стол,
+     * 4 — компенсация вибраций, 8 — шум моторов. Для P1/A1/H2 лидара нет,
+     * поэтому отправляем 14, для X1-серии — 15.
+     */
+    fun calibrateAll(includeLidar: Boolean): Boolean {
+        val option = 2 or 4 or 8 or (if (includeLidar) 1 else 0)
+        if (demo) return demoCommand {
+            demoState = demoState.copy(stageLabel = "Полная калибровка")
+        }
+        return printCommand("calibration") { put("option", option) }
+    }
+
     fun move(axis: String, mm: Int, feed: Int = if (axis == "Z") 600 else 3000): Boolean {
         if (demo) return true
         return gcode("G91", "G1 $axis$mm F$feed", "G90")
@@ -262,9 +310,18 @@ class PrinterRepository {
         if (demo) return demoCommand {
             demoState = demoState.copy(skippedObjects = (demoState.skippedObjects + ids).distinct())
         }
-        return printCommand("skip_objects") {
+        val sent = printCommand("skip_objects") {
             put("obj_list", org.json.JSONArray(ids))
         }
+        if (sent) {
+            synchronized(localSkipped) {
+                localSkipped.addAll(ids)
+                _snapshot.value = _snapshot.value.copy(
+                    skippedObjects = (_snapshot.value.skippedObjects + ids).distinct(),
+                )
+            }
+        }
+        return sent
     }
 
     fun clearPrintError(): Boolean {
@@ -289,8 +346,10 @@ class PrinterRepository {
                 timelapseEnabled = options.timelapse,
                 speedLevel = options.speedLevel ?: demoState.speedLevel,
                 speedPercent = PrinterSnapshot.SPEED_PERCENT[options.speedLevel ?: demoState.speedLevel] ?: 100,
+                skippedObjects = emptyList(),
             )
         }
+        localSkipped.clear()
         val sent = send(JSONObject().put("print", JSONObject()
             .put("command", "project_file")
             .put("param", "Metadata/plate_1.gcode")
@@ -324,6 +383,8 @@ class PrinterRepository {
 
     fun startDemo(withAms: Boolean = true) {
         generation++
+        retryAttempt = 0
+        localSkipped.clear()
         stopEverything()
         demo = true
         demoAms = withAms
@@ -351,7 +412,9 @@ class PrinterRepository {
 
     private fun tickDemo(s: PrinterSnapshot): PrinterSnapshot {
         if (s.phase == PrintPhase.PRINTING) {
-            val progress = (s.progress + 0.06).coerceAtMost(100.0).toInt()
+            // Демо должно реально доходить до 100%, а не застревать на месте:
+            // раньше к Int прибавлялось 0.06 и результат снова усекался.
+            val progress = (s.progress + 1).coerceAtMost(100)
             val finished = progress >= 100
             val layer = if (s.totalLayers > 0) (s.totalLayers * progress / 100).coerceAtLeast(1) else 0
             return s.copy(
@@ -378,12 +441,13 @@ class PrinterRepository {
 
     private fun demoInitial(withAms: Boolean): PrinterSnapshot {
         val ams = if (withAms) listOf(
-            AmsUnit(0, 2, 26f, listOf(
+            // Демо — первое поколение AMS: показываем уровень сухости, как Bambu Studio.
+            AmsUnit(0, 5, 26f, listOf(
                 Spool(0, "PLA", 0xFF78DE84.toInt(), 82, 190, 230, "Bambu", "Matte", active = true),
                 Spool(1, "PETG", 0xFF2B2B2B.toInt(), 45, 220, 260, "Bambu", "Basic"),
                 Spool(2, "PLA", 0xFFF1F1F1.toInt(), 12, 190, 230, "Bambu", "Basic"),
                 Spool(3, "ABS", 0xFFFF7A45.toInt(), -1, 240, 280, "Bambu", "HF"),
-            ), humidityRaw = 24),
+            ), humidityRaw = 24, type = AmsUnit.TYPE_AMS),
         ) else emptyList()
         return PrinterSnapshot(
             phase = PrintPhase.PRINTING,
