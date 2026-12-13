@@ -9,6 +9,8 @@
 Управление идёт напрямую по домашнему Wi-Fi, без облака и Raspberry Pi.
 Облачный аккаунт, реклама и трекеры не нужны.
 
+**Скачать:** [BambukHome-2.1.3.apk](https://github.com/misha-nynkun/BambukHome/releases/download/v2.1.3/BambukHome-2.1.3.apk) · **Версия:** 2.1.3 (24)
+
 Telegram-канал: https://t.me/BambukHome
 
 Тема на 4PDA: https://4pda.to/forum/index.php?showtopic=1130115
