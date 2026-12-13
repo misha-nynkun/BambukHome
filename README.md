@@ -163,15 +163,15 @@ Telegram-канал: https://t.me/BambukHome
 
 | Подключение | Обзор | Управление |
 |---|---|---|
-| <img src="screenshots/00_connect.png" width="260" alt="Подключение"> | <img src="screenshots/01_dashboard.png" width="260" alt="Обзор"> | <img src="screenshots/02_control.png" width="260" alt="Управление"> |
+| <img src="https://raw.githubusercontent.com/misha-nynkun/BambukHome/v2.1.3/screenshots/00_connect.png" width="260" alt="Подключение"> | <img src="https://raw.githubusercontent.com/misha-nynkun/BambukHome/v2.1.3/screenshots/01_dashboard.png" width="260" alt="Обзор"> | <img src="https://raw.githubusercontent.com/misha-nynkun/BambukHome/v2.1.3/screenshots/02_control.png" width="260" alt="Управление"> |
 | **Перемещение** | **Пластик и AMS** | **Файлы** |
-| <img src="screenshots/02b_control_move.png" width="260" alt="Перемещение"> | <img src="screenshots/03_ams.png" width="260" alt="Пластик и AMS"> | <img src="screenshots/04_files.png" width="260" alt="Файлы"> |
+| <img src="https://raw.githubusercontent.com/misha-nynkun/BambukHome/v2.1.3/screenshots/02b_control_move.png" width="260" alt="Перемещение"> | <img src="https://raw.githubusercontent.com/misha-nynkun/BambukHome/v2.1.3/screenshots/03_ams.png" width="260" alt="Пластик и AMS"> | <img src="https://raw.githubusercontent.com/misha-nynkun/BambukHome/v2.1.3/screenshots/04_files.png" width="260" alt="Файлы"> |
 | **Камера** | **Пропуск деталей** | **Отчёт о пропуске** |
-| <img src="screenshots/06_camera.png" width="260" alt="Камера"> | <img src="screenshots/09_skip_parts.png" width="260" alt="Пропуск деталей"> | <img src="screenshots/10_skip_success.png" width="260" alt="Отчёт о пропуске"> |
+| <img src="https://raw.githubusercontent.com/misha-nynkun/BambukHome/v2.1.3/screenshots/06_camera.png" width="260" alt="Камера"> | <img src="https://raw.githubusercontent.com/misha-nynkun/BambukHome/v2.1.3/screenshots/09_skip_parts.png" width="260" alt="Пропуск деталей"> | <img src="https://raw.githubusercontent.com/misha-nynkun/BambukHome/v2.1.3/screenshots/10_skip_success.png" width="260" alt="Отчёт о пропуске"> |
 | **Настройки** | **Внешний вид** | **О приложении** |
-| <img src="screenshots/07_settings.png" width="260" alt="Настройки"> | <img src="screenshots/07b_appearance.png" width="260" alt="Внешний вид"> | <img src="screenshots/11_about.png" width="260" alt="О приложении"> |
+| <img src="https://raw.githubusercontent.com/misha-nynkun/BambukHome/v2.1.3/screenshots/07_settings.png" width="260" alt="Настройки"> | <img src="https://raw.githubusercontent.com/misha-nynkun/BambukHome/v2.1.3/screenshots/07b_appearance.png" width="260" alt="Внешний вид"> | <img src="https://raw.githubusercontent.com/misha-nynkun/BambukHome/v2.1.3/screenshots/11_about.png" width="260" alt="О приложении"> |
 | **Ферма** | **История** | **Обслуживание** |
-| <img src="screenshots/15_farm.png" width="260" alt="Ферма"> | <img src="screenshots/16_history.png" width="260" alt="История"> | <img src="screenshots/17_maintenance.png" width="260" alt="Обслуживание"> |
+| <img src="https://raw.githubusercontent.com/misha-nynkun/BambukHome/v2.1.3/screenshots/15_farm.png" width="260" alt="Ферма"> | <img src="https://raw.githubusercontent.com/misha-nynkun/BambukHome/v2.1.3/screenshots/16_history.png" width="260" alt="История"> | <img src="https://raw.githubusercontent.com/misha-nynkun/BambukHome/v2.1.3/screenshots/17_maintenance.png" width="260" alt="Обслуживание"> |
 
 ## Как подключиться
 
