@@ -629,8 +629,8 @@ object Lang {
         "Камера · подключение…" to "Camera · connecting…",
         "нажмите, чтобы открыть" to "tap to open",
         "кадры идут напрямую с принтера" to "frames stream directly from the printer",
-        "Камера P1S отдаёт кадры по TLS на порту 6000. В темноте включите свет камеры — иначе видно только контур." to
-            "The P1S camera sends frames over TLS on port 6000. Turn on the light in the dark, otherwise you only see outlines.",
+        "Камера отдаёт кадры по TLS на порту 6000. В темноте включите свет камеры — иначе видно только контур." to
+            "The camera sends frames over TLS on port 6000. Turn on the light in the dark, otherwise you only see outlines.",
         "Если сайт закрыт Cloudflare или требует вход, BambukHome покажет карточку и откроет страницу в браузере. Скачанный 3MF добавьте кнопкой «Файл» — он сразу уйдёт на принтер." to
             "If the site is behind Cloudflare or login, BambukHome shows a card and opens the page in your browser. Add the downloaded 3MF via the File button — it goes straight to the printer.",
         "Printables отдаёт список файлов через API, но прямая загрузка закрыта Cloudflare. Нажмите «Открыть на сайте», скачайте .3mf и добавьте через «Файл»." to

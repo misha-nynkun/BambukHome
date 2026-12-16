@@ -24,7 +24,7 @@ import java.util.concurrent.atomic.AtomicReference
 import javax.net.ssl.SSLSocket
 
 /**
- * Камера P1/X1: TLS-сокет на порт 6000, 80-байтный пакет авторизации,
+ * Камера P1/A1: TLS-сокет на порт 6000, 80-байтный пакет авторизации,
  * дальше бесконечный поток кадров «16 байт заголовка + JPEG».
  */
 class CameraClient {

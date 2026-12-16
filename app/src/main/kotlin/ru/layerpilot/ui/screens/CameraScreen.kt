@@ -194,7 +194,7 @@ fun CameraScreen(vm: AppViewModel, onBack: () -> Unit) {
                 Text("У этой модели нет камеры", style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold)
                 Text(
-                    "Камера есть у P1S, P1P, X1 и H2D. В демо-режиме поток имитируется.",
+                    "Камера есть у P1S, P1P, X1, H2D, A1 и A1 mini. В демо-режиме поток имитируется.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -434,7 +434,7 @@ fun CameraScreen(vm: AppViewModel, onBack: () -> Unit) {
                         }
                     }
                     Text(
-                        "Камера P1S отдаёт кадры по TLS на порту 6000. В темноте включите свет камеры — иначе видно только контур.",
+                        "Камера отдаёт кадры по TLS на порту 6000. В темноте включите свет камеры — иначе видно только контур.",
                         fontSize = 11.sp, lineHeight = 15.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
